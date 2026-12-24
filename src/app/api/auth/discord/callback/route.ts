@@ -1,8 +1,9 @@
 import { timingSafeEqual } from 'crypto'
 import { NextRequest } from 'next/server'
 import { verifyWalletSession } from '@/app/lib/dal'
+import { discordRedirectUri } from '@/lib/discord-redirect'
 import { linkSocialAccount } from '@/lib/social-identity'
-import { DISCORD_OAUTH_STATE_COOKIE, discordRedirectUri, linkResultPage } from '../shared'
+import { DISCORD_OAUTH_STATE_COOKIE, linkResultPage } from '../shared'
 
 const sameString = (a: string, b: string) => {
   const x = Buffer.from(a)
@@ -54,7 +55,7 @@ export async function GET(request: NextRequest) {
         client_secret: clientSecret,
         grant_type: 'authorization_code',
         code,
-        redirect_uri: discordRedirectUri(),
+        redirect_uri: discordRedirectUri(request.headers.get('host')),
       }),
       signal: AbortSignal.timeout(10_000),
     })

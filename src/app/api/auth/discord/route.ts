@@ -1,7 +1,8 @@
 import { randomBytes } from 'crypto'
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { verifyWalletSession } from '@/app/lib/dal'
-import { DISCORD_OAUTH_STATE_COOKIE, discordRedirectUri, linkResultPage } from './shared'
+import { discordRedirectUri } from '@/lib/discord-redirect'
+import { DISCORD_OAUTH_STATE_COOKIE, linkResultPage } from './shared'
 
 /**
  * GET /api/auth/discord — start linking a Discord account to the signed-in wallet (opened in a
@@ -9,7 +10,7 @@ import { DISCORD_OAUTH_STATE_COOKIE, discordRedirectUri, linkResultPage } from '
  * and checked on the callback, so a forged callback (someone else's code) can't link their
  * Discord account to this wallet.
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
   const clientId = process.env.DISCORD_CLIENT_ID
   if (!clientId) {
     return linkResultPage({ ok: false, error: 'Discord sign-in is not configured.' }, 500)
@@ -23,7 +24,7 @@ export async function GET() {
   const state = randomBytes(24).toString('hex')
   const url = new URL('https://discord.com/api/oauth2/authorize')
   url.searchParams.set('client_id', clientId)
-  url.searchParams.set('redirect_uri', discordRedirectUri())
+  url.searchParams.set('redirect_uri', discordRedirectUri(request.headers.get('host')))
   url.searchParams.set('response_type', 'code')
   url.searchParams.set('scope', 'identify')
   url.searchParams.set('state', state)

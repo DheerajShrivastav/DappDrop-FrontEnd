@@ -14,7 +14,7 @@ This document explains how to set up Discord authentication for the DappDrop pla
 3. Enter a name for your application (e.g., "DappDrop")
 4. Go to the "OAuth2" tab in the left sidebar
 5. Add a redirect URL: `http://localhost:3000/api/auth/discord/callback` for local development
-   - For production, add your production URL: `https://your-production-domain.com/api/auth/discord/callback`
+   - For production, add one for every address the site is served from: `https://your-production-domain.com/api/auth/discord/callback`. Discord returns people to the address they started from if it is the host of `NEXTAUTH_URL` or listed in `SIWE_ALLOWED_DOMAINS`; an address missing here gets "Invalid OAuth2 redirect_uri" from Discord.
 6. Save changes
 
 ## Environment Variables
