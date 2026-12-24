@@ -195,30 +195,31 @@ export function PrimitivesGallery() {
         </Section>
 
         <Section id="claim" title="Claim buttons" note="gas-free first, wallet always">
-          <Demo label="Gas-free available (the default)">
-            <ClaimActions amountLabel="250 EXAMPLE" onSponsoredClaim={() => {}} onWalletClaim={() => {}} />
+          <Demo label="Gas-free available (config flag on)">
+            <ClaimActions amountLabel="250 EXAMPLE" sponsoredEnabled onSponsoredClaim={() => {}} onWalletClaim={() => {}} />
           </Demo>
           <Demo label="Gas-free in flight: the wallet claim stays live">
-            <ClaimActions amountLabel="250 EXAMPLE" sponsored={{ phase: 'processing', status: 'PENDING' }} onSponsoredClaim={() => {}} onWalletClaim={() => {}} />
+            <ClaimActions amountLabel="250 EXAMPLE" sponsoredEnabled sponsored={{ phase: 'processing', status: 'PENDING' }} onSponsoredClaim={() => {}} onWalletClaim={() => {}} />
           </Demo>
           <Demo label="Gas-free failed → automatic fallback to the wallet">
             <ClaimActions
               amountLabel="250 EXAMPLE"
+              sponsoredEnabled
               sponsored={{ phase: 'unavailable', reason: "Today's gas budget is used up" }}
               onSponsoredClaim={() => {}}
               onRetrySponsored={() => {}}
               onWalletClaim={() => {}}
             />
           </Demo>
-          <Demo label="Gas-free switched off (config flag)">
+          <Demo label="Gas-free off (the default)">
             <ClaimActions amountLabel="250 EXAMPLE" sponsoredEnabled={false} onWalletClaim={() => {}} />
           </Demo>
           <Demo label="Inside the 24-hour review">
-            <ClaimActions amountLabel="250 EXAMPLE" onSponsoredClaim={() => {}} onWalletClaim={() => {}} disabledReason="Claims open 17 Oct, 14:00 (in 6 hours)." />
+            <ClaimActions amountLabel="250 EXAMPLE" sponsoredEnabled onSponsoredClaim={() => {}} onWalletClaim={() => {}} disabledReason="Claims open 17 Oct, 14:00 (in 6 hours)." />
           </Demo>
           <Demo label="Wallet claim pending · failed transaction (the red)">
             <div className="grid gap-6">
-              <ClaimActions amountLabel="250 EXAMPLE" onSponsoredClaim={() => {}} onWalletClaim={() => {}} walletPhase="confirm" />
+              <ClaimActions amountLabel="250 EXAMPLE" sponsoredEnabled onSponsoredClaim={() => {}} onWalletClaim={() => {}} walletPhase="confirm" />
               <ClaimActions
                 amountLabel="250 EXAMPLE"
                 sponsoredEnabled={false}

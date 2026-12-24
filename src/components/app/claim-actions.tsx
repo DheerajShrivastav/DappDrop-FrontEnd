@@ -17,7 +17,7 @@ export type WalletClaimPhase = 'idle' | 'confirm' | 'sending'
  * - Gas-free available (the flag is on, and no request has failed): [Claim 250 EXAMPLE, gas-free]
  *   (gold) + [Claim with my wallet] (outline). The wallet claim stays live while a gas-free claim
  *   is in flight, so there's always a way out.
- * - Gas-free off (`appFlags.sponsoredClaims`, NEXT_PUBLIC_SPONSORED_CLAIMS=off) or failed
+ * - Gas-free off (`appFlags.sponsoredClaims`, the default until the relayer runs) or failed
  *   (`sponsored.phase === 'unavailable'`): the fallback is automatic. [Claim 250 EXAMPLE with my
  *   wallet] becomes the gold primary; after a failure the reason is shown with [Try gas-free again].
  * - `disabledReason` (e.g. inside the 24-hour review): both buttons are disabled with the reason
