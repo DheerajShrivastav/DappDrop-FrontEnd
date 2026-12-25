@@ -331,10 +331,10 @@ export default function CampaignDetailsPage() {
         }),
       })
 
-      const result = await response.json()
+      const result = await response.json().catch(() => ({})) // no JSON when the server ran out of time
 
       if (!response.ok || !result.success || !result.verified) {
-        const message = result.message || result.error || 'Verification failed.'
+        const message = result.message || result.error || 'We couldn’t check this task just now. Try again in a minute.'
         throw result.verified ? new NotRecordedYetError(message) : new Error(message)
       }
 
