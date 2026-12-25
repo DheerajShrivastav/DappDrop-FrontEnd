@@ -24,6 +24,7 @@ export const recordingDeadline = () => Date.now() + 45_000
  *   200 + `attestation`      we can't pay (`message` says why): the participant may send it
  *   202 pending              stored, not recorded yet: asking again picks it up
  *
+ * A caller that doesn't pass `until` gets the default, counted from this call instead of the request's start.
  * `attestation.signature` is never logged server-side.
  */
 export async function attestAndRespond(
@@ -31,7 +32,7 @@ export async function attestAndRespond(
   taskIndex: number,
   participant: string | undefined,
   evidence: AttestationEvidence,
-  until: number,
+  until: number = recordingDeadline(),
 ): Promise<NextResponse> {
   if (!participant) {
     return NextResponse.json(

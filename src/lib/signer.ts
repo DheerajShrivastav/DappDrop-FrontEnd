@@ -53,7 +53,7 @@ export const ATTESTATION_TYPEHASH_STRING =
   'TaskAttestation(uint256 campaignId,address participant,uint256 taskIndex,bool completed,uint256 version,uint256 deadline)'
 
 const DEADLINE_SECONDS = 60 * 60 // <= 1h shelf life for a stolen attestation (BR-V2)
-const RPC_TIMEOUT_MS = 8_000 // so one slow answer can't use up a request's time
+const RPC_TIMEOUT_MS = 6_000 // so one slow answer can't use up a request's time
 const DEFAULT_WAIT_MS = 30_000 // for callers that don't say how long they can wait
 
 export function attestationDomain(): ethers.TypedDataDomain {
@@ -125,7 +125,8 @@ function chainProvider(): ethers.JsonRpcProvider {
     const request = new ethers.FetchRequest(config.rpcUrl)
     request.timeout = RPC_TIMEOUT_MS
     const network = ethers.Network.from(config.chainId)
-    provider = new ethers.JsonRpcProvider(request, network, { staticNetwork: network })
+    // Small batches: a full transaction's worth of reads in one request is more than some nodes take.
+    provider = new ethers.JsonRpcProvider(request, network, { staticNetwork: network, batchMaxCount: 20 })
   }
   return provider
 }

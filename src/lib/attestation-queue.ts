@@ -240,7 +240,7 @@ export async function waitForRecord(id: string, until: number, signer: QueueSign
         // Short reason only; never the signatures or the raw transaction.
         console.error('[attestation-queue]', (e as { shortMessage?: string }).shortMessage ?? (e as Error).message)
       } finally {
-        await freeLease(lease)
+        await freeLease(lease).catch(() => {}) // it runs out by itself
       }
     }
     await sleep(Math.min(POLL_MS, left))
