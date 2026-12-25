@@ -488,6 +488,8 @@ export const getAllCampaigns = async (opts: CampaignListLoadOptions = {}): Promi
       try {
         const campaignData = await contractToUse.getCampaign(i)
         if (Number(campaignData.status) !== 3) {
+          // The same on-chain facts the indexer has (undefined when they don't load).
+          const settlementRead = getCampaignSettlement(String(i))
           let imageUrl: string | undefined
           let campaignMeta:
             | {
@@ -532,6 +534,7 @@ export const getAllCampaigns = async (opts: CampaignListLoadOptions = {}): Promi
               imageUrl,
               campaignMeta,
             )
+            campaign.settlement = await settlementRead
 
             campaigns.push(campaign)
           }
@@ -607,6 +610,7 @@ export const getCampaignsByHostAddress = async (
     const campaigns = await runWithConcurrency(campaignIds, 4, async (id) => {
       try {
         const campaignData = await contractToUse.getCampaign(id)
+        const settlementRead = getCampaignSettlement(String(id))
 
         let imageUrl: string | undefined
         let campaignMeta:
@@ -646,6 +650,7 @@ export const getCampaignsByHostAddress = async (
           imageUrl,
           campaignMeta,
         )
+        campaign.settlement = await settlementRead
 
         return campaign
       } catch (error: any) {

@@ -3,7 +3,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { Campaign, UserTask, Task as TaskType } from '@/lib/types'
 import { getCampaignStatus } from '@/lib/campaign-status'
+import { NO_REWARD_LOCKED, rewardLock } from '@/lib/reward-lock'
 import { Button } from '@/components/app/button'
+import { Panel } from '@/components/app/panel'
 import { PageContainer } from '@/components/app/page-header'
 import { CampaignHeader } from './campaign-header'
 import { LifecycleRibbon } from './lifecycle-ribbon'
@@ -42,6 +44,16 @@ export type CampaignViewProps = {
   claimOverride?: ReactNode
 }
 
+/** In place of the claim panel when the campaign opened with nothing in the contract. */
+function NoRewardPanel() {
+  return (
+    <Panel tone="sunk" eyebrow="The reward" data-no-reward="">
+      <p className="text-body font-semibold text-ink">{NO_REWARD_LOCKED}</p>
+      <p className="mt-1 max-w-[60ch] text-small text-ink-2">The host hasn’t locked a reward in the contract for this campaign, so there’s nothing to claim.</p>
+    </Panel>
+  )
+}
+
 /**
  * The campaign page body (app-design §2.2 participant, §2.3 host), shared by the live page and the
  * dev fixtures. Participant order: header → ribbon → claim panel (when relevant) → tasks → the
@@ -63,6 +75,8 @@ export function CampaignView(p: CampaignViewProps) {
   const status = getCampaignStatus(campaign, now)
   const hostView = p.isHost && !asParticipant
   const tiered = isTieredMode(campaign.settlement?.mode)
+  // Opened with nothing in the contract: there is no list and no claim to show.
+  const nothingLocked = rewardLock(campaign.settlement) === 'none' && status.state !== 'draft' && status.state !== 'cancelled'
   const report = <ReportConcernDialog campaignId={campaign.id} isConnected={p.isConnected} />
 
   const hostToggle = p.isHost ? (
@@ -109,18 +123,21 @@ export function CampaignView(p: CampaignViewProps) {
       ) : (
         <div className="cp-grid">
           <div className="cp-main">
-            {p.claimOverride ?? (
-              <ClaimSection
-                campaign={campaign}
-                status={status}
-                address={p.address}
-                isConnected={p.isConnected}
-                isJoined={p.isJoined}
-                userTasks={p.userTasks}
-                onConnect={p.onConnect}
-                report={report}
-              />
-            )}
+            {p.claimOverride ??
+              (nothingLocked ? (
+                <NoRewardPanel />
+              ) : (
+                <ClaimSection
+                  campaign={campaign}
+                  status={status}
+                  address={p.address}
+                  isConnected={p.isConnected}
+                  isJoined={p.isJoined}
+                  userTasks={p.userTasks}
+                  onConnect={p.onConnect}
+                  report={report}
+                />
+              ))}
             <TaskList
               campaign={campaign}
               status={status}
@@ -131,7 +148,7 @@ export function CampaignView(p: CampaignViewProps) {
               onConnect={p.onConnect}
               onStart={p.onStartTask}
             />
-            {tiered ? <TieredLeaderboard campaign={campaign} /> : <RewardListSection campaign={campaign} status={status} report={report} />}
+            {nothingLocked ? null : tiered ? <TieredLeaderboard campaign={campaign} /> : <RewardListSection campaign={campaign} status={status} report={report} />}
           </div>
           <aside className="cp-rail" aria-label="Campaign facts">
             <CampaignFacts campaign={campaign} status={status} onCopyLink={p.onCopyLink} onRefresh={p.onRefresh} isRefreshing={p.isRefreshing} />

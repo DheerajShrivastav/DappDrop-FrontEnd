@@ -1,8 +1,10 @@
 'use client'
 
 import { useEffect, useState, type ReactNode } from 'react'
+import Link from 'next/link'
 import type { Campaign } from '@/lib/types'
 import type { CampaignStatusInfo } from '@/lib/campaign-status'
+import { rewardLock } from '@/lib/reward-lock'
 import { hasEndTimePassed, EXPIRED_OPEN_WARNING } from '@/lib/campaign-timing'
 import { claims } from '@/config/claims'
 import { cancelCampaignOnChain, getCloseOptions, mapContractRevertToMessage, openCampaign } from '@/lib/web3-service'
@@ -98,6 +100,7 @@ export function HostSteps({
   const { toast } = useToast()
   const plan = hostPlan(campaign, status)
   const tiered = isTieredMode(campaign.settlement?.mode)
+  const nothingLocked = rewardLock(campaign.settlement) === 'none'
   const ended = campaign.status === 'Ended'
   const listPublished = ['allocations_published', 'claims_open', 'closed_claimable', 'swept'].includes(status.state)
   const reports = useHostReports(campaign.id, !tiered && ended)
@@ -170,6 +173,16 @@ export function HostSteps({
     switch (step.key) {
       case 'opened':
         if (step.state !== 'now') return {}
+        if (nothingLocked)
+          return {
+            action: (
+              <Button asChild size="sm" variant="secondary">
+                <Link href="/create-campaign" prefetch={false}>
+                  Start a new campaign
+                </Link>
+              </Button>
+            ),
+          }
         return {
           action: (
             <Button size="sm" onClick={() => setOpenConfirm(true)} loading={opening}>

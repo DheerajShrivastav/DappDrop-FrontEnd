@@ -1,5 +1,6 @@
 import type { Campaign } from '@/lib/types'
 import { getCampaignStatus } from '@/lib/campaign-status'
+import { rewardLock } from '@/lib/reward-lock'
 import { displayImageUrl } from '@/lib/campaign-image'
 // Direct module imports, not the '@/components/app' barrel: the barrel pulls every primitive
 // (ScheduleField's calendar, ClaimActions…) into the route's first load.
@@ -48,7 +49,7 @@ export function CampaignCard({
   const reward = rewardFact(campaign)
   const time = timeFact(campaign, status, at)
   const checks = taskCheckSummary(campaign)
-  const waitingForList = status.state === 'ended_finalizing' || status.state === 'overdue_fallback'
+  const waitingForList = rewardLock(campaign.settlement) !== 'none' && (status.state === 'ended_finalizing' || status.state === 'overdue_fallback')
 
   return (
     <CardLink

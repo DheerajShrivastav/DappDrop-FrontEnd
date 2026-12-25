@@ -6,6 +6,7 @@
 import { format, formatDistanceStrict } from 'date-fns'
 import type { Campaign, SettlementMode } from '@/lib/types'
 import { getCampaignStatus, shortDate, shortDateTime, type CampaignDisplayState, type CampaignStatusInfo } from '@/lib/campaign-status'
+import { NO_REWARD_LOCKED, cancelOutcome, rewardLock } from '@/lib/reward-lock'
 import { TASK_VERIFICATION_METHOD } from '@/lib/task-types'
 
 // ---------------------------------------------------------------------------------------------
@@ -165,17 +166,19 @@ export function timeFact(c: Campaign, s: CampaignStatusInfo, now: Date): { label
     }
     case 'cancelled': {
       const d = st?.cancelledAt
-      return d ? { label: 'Cancelled', value: shortDate(d), title: exact(d) } : { label: 'Cancelled', value: 'Refunded' }
+      return d ? { label: 'Cancelled', value: shortDate(d), title: exact(d) } : { label: 'Cancelled', value: cancelOutcome(st) === 'tokens_refunded' ? 'Refunded' : 'Yes' }
     }
   }
 }
 
 /**
- * The reward row: the host's reward name, or the truth when there isn't one. Never "TBD", never
+ * The reward row: "No reward locked" when the chain holds nothing for the campaign, otherwise the
+ * host's reward name, or the truth when there isn't one. Never "TBD", never
  * an invented "Reward for <title>".
  */
 export function rewardFact(c: Campaign): { label: string; value: string } {
   const label = c.settlement?.mode === 'NFT' || c.reward.type === 'ERC721' ? 'Reward' : 'Reward pool'
+  if (rewardLock(c.settlement) === 'none') return { label: 'Reward', value: NO_REWARD_LOCKED }
   const name = c.reward.name?.trim()
   if (name) return { label, value: name }
   if (c.settlement?.mode === 'UNSET') return { label, value: 'Not set yet' }

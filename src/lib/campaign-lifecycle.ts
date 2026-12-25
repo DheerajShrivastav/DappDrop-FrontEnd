@@ -8,6 +8,7 @@
  */
 
 import type { Campaign, SettlementMode } from './types'
+import { NO_REWARD_LOCKED, rewardLock } from './reward-lock'
 import {
   getCampaignStatus,
   type CampaignDisplayState,
@@ -51,11 +52,12 @@ export function settlementModeLabel(mode: SettlementMode | undefined): string | 
 }
 
 /**
- * The reward line for a campaign: the host's reward name when there is one, otherwise the
- * true state. "Reward not set" only when the chain says no reward mode is committed; when we
+ * The reward line for a campaign: "No reward locked" when the chain holds nothing for it,
+ * otherwise the host's reward name when there is one, otherwise the true state. "Reward not set" only when the chain says no reward mode is committed; when we
  * simply couldn't load the details, say that instead of implying anything.
  */
 export function rewardDisplayLabel(campaign: Pick<Campaign, 'reward' | 'settlement'>): string {
+  if (rewardLock(campaign.settlement) === 'none') return NO_REWARD_LOCKED
   const name = campaign.reward?.name?.trim()
   if (name) return name
   const mode = campaign.settlement?.mode

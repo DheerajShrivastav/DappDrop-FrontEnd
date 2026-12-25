@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import type { Campaign } from '@/lib/types'
 import type { CampaignStatusInfo } from '@/lib/campaign-status'
 import { shortDate, shortDateTime } from '@/lib/campaign-status'
+import { rewardLock } from '@/lib/reward-lock'
 import { rewardDisplayLabel } from '@/lib/campaign-lifecycle'
 import { network, networkLabel } from '@/config/landing'
 import { Button } from '@/components/app/button'
@@ -110,10 +111,11 @@ export function HostRail({ campaign, status }: { campaign: Campaign; status: Cam
     { label: 'Claimed', value: !ended ? null : funnel && funnel !== 'error' ? funnel.claimed : null, pending: !ended ? 'not yet' : undefined },
   ]
   const listMode = !isTieredMode(campaign.settlement?.mode)
+  const owesList = listMode && rewardLock(campaign.settlement) !== 'none' && (status.state === 'ended_finalizing' || status.state === 'overdue_fallback')
   const kv: KeyValueItem[] = [
     { label: 'Reward', value: rewardDisplayLabel(campaign) },
     { label: ranLabel(status), value: dateRange(new Date(campaign.startDate), new Date(campaign.endDate)) },
-    ...(listMode && (status.state === 'ended_finalizing' || status.state === 'overdue_fallback') ? [{ label: 'List due by', value: shortDate(listDueBy(campaign)) }] : []),
+    ...(owesList ? [{ label: 'List due by', value: shortDate(listDueBy(campaign)) }] : []),
     ...(status.sweepEligibleAt ? [{ label: 'Take back from', value: shortDate(status.sweepEligibleAt) }] : []),
   ]
 

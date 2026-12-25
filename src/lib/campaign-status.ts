@@ -13,6 +13,7 @@
  */
 
 import { format } from 'date-fns'
+import { cancelOutcome, rewardLock, type CancelOutcome } from './reward-lock'
 import { CLAIM_GRACE_PERIOD_MS } from './take-back'
 import type { Campaign, CampaignSettlement, SettlementMode } from './types'
 
@@ -33,7 +34,7 @@ export type CampaignDisplayState =
   | 'closed_claimable' // Closed, inside the 30-day grace period
   | 'closed_no_claimants' // Closed, nobody can claim
   | 'swept' // unclaimed escrow swept: claiming ended
-  | 'cancelled' // terminal, refunded
+  | 'cancelled' // terminal: tokens are refunded, NFTs wait for the host
 
 export type CampaignStatusInfo = {
   state: CampaignDisplayState
@@ -89,6 +90,14 @@ function merkleRoot(s: CampaignSettlement | undefined): {
 // The close guard lives in ./close-guard (no date-fns), re-exported for the status model's callers.
 export { settlementOwedOnClose } from './close-guard'
 
+// Only a token cancel refunds the host in the same transaction (reward-lock.ts).
+const CANCELLED: Record<CancelOutcome, Pick<CampaignStatusInfo, 'label' | 'detail'>> = {
+  tokens_refunded: { label: 'Cancelled · refunded', detail: 'This campaign was cancelled and its reward went back to the host.' },
+  nfts_to_take_back: { label: 'Cancelled', detail: 'This campaign was cancelled, so its NFTs can’t be claimed. The host can take them back.' },
+  nothing_locked: { label: 'Cancelled', detail: 'This campaign was cancelled. No reward was locked.' },
+  unknown: { label: 'Cancelled', detail: 'This campaign was cancelled.' },
+}
+
 const base = { inDisputeWindow: false, claimable: false, acceptingTasks: false }
 
 /**
@@ -103,13 +112,13 @@ export function getCampaignStatus(
   const t = now.getTime()
   const start = new Date(campaign.startDate)
   const end = new Date(campaign.endDate)
+  const nothingLocked = rewardLock(s) === 'none'
 
   if (campaign.status === 'Cancelled') {
     return {
       ...base,
       state: 'cancelled',
-      label: 'Cancelled',
-      detail: 'This campaign was cancelled and its escrowed reward went back to the host.',
+      ...CANCELLED[cancelOutcome(s)],
     }
   }
 
@@ -136,19 +145,27 @@ export function getCampaignStatus(
         ...base,
         state: 'ended_unrecorded',
         label: 'Ended',
-        detail: `Ended ${shortDate(end)}. The end isn't recorded on-chain yet; anyone can record it, and results follow.`,
+        detail: `Ended ${shortDate(end)}. The end isn't recorded on-chain yet; anyone can record it${nothingLocked ? '. No reward is locked for this campaign.' : ', and results follow.'}`,
       }
     }
     return {
       ...base,
       state: 'open',
       label: 'Open',
-      detail: `Ends ${shortDateTime(end)}. Complete the tasks before then to qualify.`,
+      detail: nothingLocked
+        ? `Ends ${shortDateTime(end)}. No reward is locked for this campaign.`
+        : `Ends ${shortDateTime(end)}. Complete the tasks before then to qualify.`,
       acceptingTasks: true,
     }
   }
 
-  // Ended or Closed below.
+  // Ended or Closed below. With nothing locked there is no list, no claim and nothing to take back.
+  if (nothingLocked) {
+    return campaign.status === 'Closed'
+      ? { ...base, state: 'closed_no_claimants', label: 'Closed', detail: 'This campaign is closed. No reward was locked.' }
+      : { ...base, state: 'ended_finalizing', label: 'Ended', detail: 'No reward is locked for this campaign, so there’s nothing to claim.' }
+  }
+
   const tiered = isTiered(s?.mode)
   const { root, publishedAt } = merkleRoot(s)
   const hasRoot = tiered ? true : Boolean(root && root !== ZERO_ROOT)

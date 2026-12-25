@@ -48,7 +48,7 @@ export const STATUS_CHIP: Record<CampaignDisplayState, ChipSpec> = {
   closed_claimable: { variant: 'claim' },
   closed_no_claimants: { variant: 'closed' },
   swept: { variant: 'closed' },
-  cancelled: { variant: 'cancelled', label: 'Cancelled · refunded' },
+  cancelled: { variant: 'cancelled' },
 }
 
 /** The chip for a computed status: style from the map, words from the model. */

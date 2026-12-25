@@ -128,3 +128,70 @@ test('host plan: with settlement facts loaded, the close guard follows the contr
   // Nobody joined: the button stays live so the dialog can offer "Cancel campaign instead".
   assert.equal(blocked(ended({ mode: 'UNSET', erc20EscrowedNet: '1000', erc20MerkleRoot: null }, 0)), false)
 })
+
+const NONE = { mode: 'UNSET', erc20EscrowedNet: '0' } as const
+const TOKENS = { mode: 'MERKLE_ERC20', erc20EscrowedNet: '1000' } as const
+const planAt = (input: CampaignStatusInput, left?: 'some' | 'none' | 'unknown') => hostPlan(input, getCampaignStatus(input, NOW), { left, now: NOW })
+const step = (p: ReturnType<typeof hostPlan>, key: string) => p.steps.find((x) => x.key === key)!
+
+test('host plan: a draft without a locked reward says it can’t be opened', () => {
+  const p = planAt({ ...base, status: 'Draft', settlement: NONE })
+  assert.match(p.needsYou, /can’t be opened/)
+  assert.equal(step(p, 'created').detail, 'No reward is locked in this campaign.')
+  assert.match(step(p, 'opened').detail, /Start a new campaign/)
+  assert.equal(step(planAt({ ...base, status: 'Draft', settlement: TOKENS }), 'created').detail, 'The campaign and its reward are set up as a draft.')
+})
+
+test('host plan: escrow is only mentioned when the chain confirms a locked reward', () => {
+  const created = (settlement: CampaignStatusInput['settlement']) => step(planAt({ ...base, settlement }), 'created')
+  assert.deepEqual([created(TOKENS).title, created(TOKENS).detail], ['Created and funded', 'The reward is held in escrow by the contract.'])
+  assert.deepEqual([created(NONE).title, created(NONE).detail], ['Created', 'No reward is locked in this campaign.'])
+  assert.equal(created(undefined).title, 'Created')
+  assert.match(created(undefined).detail, /couldn’t check/)
+})
+
+test('nothing locked: no list, claims or take-back anywhere, from open to closed', () => {
+  const cases: [CampaignStatusInput, string | null][] = [
+    [{ ...base, settlement: NONE }, 'ended'],
+    [{ ...base, status: 'Ended', endDate: at(-2 * D), settlement: NONE }, 'close'],
+    [{ ...base, status: 'Ended', endDate: at(-20 * D), settlement: NONE }, 'close'],
+    [{ ...base, status: 'Ended', endDate: at(-2 * D), settlement: { ...NONE, mode: 'RANK_TIERED' } }, 'close'],
+    [{ ...base, status: 'Closed', endDate: at(-50 * D), settlement: { ...NONE, closedAt: at(-40 * D) } }, null],
+  ]
+  for (const [input, now] of cases) {
+    const status = getCampaignStatus(input, NOW)
+    const p = planAt(input)
+    assert.equal(p.steps.find((x) => x.state === 'now')?.key ?? null, now)
+    assert.equal(p.closeBlocked, false)
+    assert.deepEqual(p.steps.map((x) => x.key), ['created', 'opened', 'ended', 'close'])
+    const stops = ribbonStops(input, status)
+    assert.equal(stops.filter((x) => x.state === 'now').length, 1)
+    const words = [status.label, status.detail, p.needsYou, ...stops.map((x) => x.label), ...p.steps.map((x) => `${x.title} ${x.detail}`)].join(' ')
+    assert.match(words, /No reward (is|was) locked/)
+    assert.doesNotMatch(words, /escrow|funded|qualify|30 days|List public|Claims open|DappDrop/)
+    assert.equal(status.claimable, false)
+  }
+})
+
+test('cancelled: refunded for tokens; NFTs only "went back" once the chain says so', () => {
+  const cancelled = (settlement: CampaignStatusInput['settlement']): CampaignStatusInput => ({ ...base, status: 'Cancelled', settlement })
+  const chip = (settlement: CampaignStatusInput['settlement']) => getCampaignStatus(cancelled(settlement), NOW).label
+  const NFTS = { mode: 'NFT', erc20EscrowedNet: '0', nftModule: '0x' + '5'.repeat(40) } as const
+  assert.deepEqual([chip(TOKENS), chip(NFTS), chip(NONE), chip(undefined)], ['Cancelled · refunded', 'Cancelled', 'Cancelled', 'Cancelled'])
+  assert.match(planAt(cancelled(TOKENS)).needsYou, /the reward went back to you/)
+  assert.match(planAt(cancelled(NFTS)).needsYou, /take them back below/)
+  assert.match(planAt(cancelled(NFTS), 'some').needsYou, /take them back below/)
+  assert.match(planAt(cancelled(NFTS), 'none').needsYou, /NFTs went back to you/)
+  assert.doesNotMatch(planAt(cancelled(undefined)).needsYou, /back/)
+})
+
+test('take back: dated while it waits, then a thing to do, then done', () => {
+  const closed = (days: number): CampaignStatusInput => ({ ...base, status: 'Closed', endDate: at(-60 * D), settlement: { ...TOKENS, erc20MerkleRoot: ROOT, erc20RootPublishedAt: at(-58 * D), closedAt: at(-days * D) } })
+  assert.match(step(planAt(closed(5)), 'reclaim').detail, /^From \d+ \w+ you can take back/)
+  const due = planAt(closed(31), 'some')
+  assert.match(due.needsYou, /One thing needs you/)
+  assert.equal(due.steps.find((x) => x.state === 'now')?.key, 'reclaim')
+  const done = planAt(closed(31), 'none')
+  assert.equal(done.currentIndex, null)
+  assert.match(step(done, 'reclaim').detail, /Nothing is left/)
+})
