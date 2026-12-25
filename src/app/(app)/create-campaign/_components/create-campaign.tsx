@@ -5,13 +5,12 @@ import { useRouter } from 'next/navigation'
 import dynamic from 'next/dynamic'
 import { Controller, FormProvider, useForm, useFieldArray } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { BrowserProvider } from 'ethers'
 import { resolveCampaignTiming, campaignTimingMessage } from '@/lib/campaign-timing'
 import { OptionCards } from '@/components/option-cards'
 import { RewardTokenStatus, tokenVerdict } from '@/components/reward-token-status'
 import { NftTokenTable } from '@/components/nft-token-table'
 import { TierSummary, type TierFooter } from '@/components/tier-summary'
-import { CampaignImageUpload } from '@/components/campaign-image-upload'
+import { CampaignImageUpload, type UploadedImage } from '@/components/campaign-image-upload'
 import { useRewardTokenCheck } from '@/hooks/use-reward-token-check'
 import {
   MAX_TIERS,
@@ -49,10 +48,8 @@ import {
   type KeyValueItem,
 } from '@/components/app'
 import { useToast } from '@/hooks/use-toast'
-import { getSession, signAuthMessage } from '@/lib/wallet-auth'
+import { ensureSession } from '@/lib/wallet-auth'
 import { isSelfReportedTask, TASK_VERIFICATION_METHOD } from '@/lib/task-types'
-import { normalizeRequiredText, normalizeXHandle, parseXPostUrl } from '@/lib/x-task-fields'
-import { normalizeDiscordInvite, normalizeTelegramInvite } from '@/lib/invite-links'
 import { parseXTarget } from '@/lib/x-intents'
 import type { TaskType } from '@/lib/types'
 import {
@@ -70,6 +67,7 @@ import {
   getLatestBlockTimestamp,
   getCampaignById,
   quoteProtocolFee,
+  getWalletBrowserProvider,
   type DraftTaskInput,
 } from '@/lib/web3-service'
 import { generateCampaign } from '@/ai/flows/generate-campaign-flow'
@@ -92,8 +90,10 @@ import {
   type CampaignFormValues,
 } from './campaign-form'
 import { AiDraftPanel, type GenerationError } from './ai-draft'
+import { campaignSaves, sendSaves, type CampaignSave, type UnsavedPart } from './campaign-save'
 import { GoLiveChecklist } from './go-live'
 import { HostGate, type HostGatePreview } from './host-gate'
+import { NotSaved } from './not-saved'
 import { TaskSummaryRow } from './task-summary-row'
 import type { BotConfig } from './task-editor'
 import { RailPanels, WizardRail, WizardRailDisclosure } from './wizard-rail'
@@ -132,6 +132,7 @@ export type WizardFixture = {
   pendingFunded?: boolean
   phase?: 'form' | 'created'
   createdCampaignId?: string
+  unsaved?: UnsavedPart[]
   submittedEndDate?: Date
   /** Press Continue once on mount (shows the inline errors and the summary). */
   continueOnMount?: boolean
@@ -186,13 +187,15 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
     category: string
   } | null>(fixture?.generationError ?? null)
   const [aiPrompt, setAiPrompt] = useState(fixture?.aiPrompt ?? '')
-  const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null)
+  const [uploadedImage, setUploadedImage] = useState<(UploadedImage & { wallet: string | null }) | null>(null)
   const [campaignCreated, setCampaignCreated] = useState(fixture?.campaignCreated ?? false)
   // v0.6.0 Draft flow: creation is a multi-tx sequence (createCampaign -> batchAddTasks ->
   // configureERC20Reward -> fund -> setMaxParticipants), always landing in Draft. Opening is
   // a SEPARATE, explicit action gated by the go-live checklist below (FR-H6).
   const [wizardPhase, setWizardPhase] = useState<'form' | 'created'>(fixture?.phase ?? 'form')
   const [createdCampaignId, setCreatedCampaignId] = useState<string | null>(fixture?.createdCampaignId ?? null)
+  // What the last step couldn't save. The campaign can't be opened from here until it's empty.
+  const [unsaved, setUnsaved] = useState<UnsavedPart[]>(fixture?.unsaved ?? [])
   const [creationProgress, setCreationProgress] = useState<string | null>(null)
   // Resume state (FR-H7, re-enterable wizard): persisted the MOMENT each on-chain step
   // succeeds, not just held in a local variable — if a LATER step in the sequence fails
@@ -223,7 +226,10 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
   const router = useRouter()
   const { toast } = useToast()
   const { address, isConnected, role, checkRoles } = wallet
-  const uploadedImageUrlRef = useRef<string | null>(null)
+  // The uploaded cover. Only the wallet that uploaded it can save it, so it doesn't follow the host
+  // to another wallet.
+  const cover = uploadedImage?.wallet === address ? uploadedImage : null
+  const uploadedImageRef = useRef<UploadedImage | null>(null)
   const campaignCreatedRef = useRef(false)
 
   // The Schedule field's input model. `dates` (what the schema validates and submit sends) is
@@ -455,6 +461,36 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tasks.length, settlementMode])
 
+  /** Save the off-chain part of the campaign. Resolves to what couldn't be saved. */
+  const save = async (saves: CampaignSave[]): Promise<UnsavedPart[]> => {
+    try {
+      await ensureSession(getWalletBrowserProvider(), address)
+    } catch (e) {
+      return saves.map((s) => ({ ...s, reason: (e as Error).message }))
+    }
+    return sendSaves(saves)
+  }
+  const toastCreated = (campaignId: string) =>
+    toast({
+      title: 'Campaign created',
+      description: `Campaign ${campaignId} is funded and ready. Open it when you’re ready to go live.`,
+    })
+  const retrySave = async () => {
+    setIsLoading(true)
+    const notSaved = await save(unsaved)
+    setIsLoading(false)
+    setUnsaved(notSaved)
+    if (notSaved.length === 0) toastCreated(createdCampaignId!)
+    else toast({ variant: 'destructive', title: 'Not saved yet', description: notSaved[0].reason })
+  }
+  // Only this page still has what isn't saved, so ask before closing or reloading it.
+  useEffect(() => {
+    if (unsaved.length === 0) return
+    const ask = (e: BeforeUnloadEvent) => e.preventDefault()
+    window.addEventListener('beforeunload', ask)
+    return () => window.removeEventListener('beforeunload', ask)
+  }, [unsaved.length])
+
   // v0.6.0 Draft flow (FR-H2..H6): createCampaign -> batchAddTasks -> configureERC20Reward
   // -> fundCampaignERC20 -> setMaxParticipants (optional). Always lands in Draft — opening is
   // a separate, explicit step gated by the go-live checklist (see wizardPhase==='created').
@@ -475,21 +511,24 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
       })
       return
     }
-    // Task settings (Discord server, Telegram chat, payment terms) are saved host-only, which
-    // needs a wallet sign-in session. Check it BEFORE the first transaction: finding out after
-    // the campaign exists would leave it with tasks nobody can verify.
-    const sessionWallet = await getSession()
-    if (!sessionWallet || sessionWallet.toLowerCase() !== address.toLowerCase()) {
+    // The details and the task settings (Discord server, Telegram chat, payment terms) are saved
+    // host-only, which needs a wallet sign-in session. Get it BEFORE the first transaction:
+    // finding out after the campaign exists would leave it with tasks nobody can verify.
+    setIsLoading(true)
+    setCreationProgress('Checking your sign-in…')
+    try {
+      await ensureSession(getWalletBrowserProvider(), address)
+    } catch (e) {
+      setIsLoading(false)
+      setCreationProgress(null)
       toast({
         variant: 'destructive',
         title: 'Sign in with your wallet first',
-        description:
-          'Reconnect your wallet and approve the sign-in message, then try again. Nothing was sent.',
+        description: `${(e as Error).message} Nothing was sent.`,
       })
       return
     }
 
-    setIsLoading(true)
     // Tiered settlement has no Merkle tree to filter, so humanity gating for it is enforced by
     // a REQUIRED HUMANITY_VERIFICATION task instead (docs/HUMANITY_GATING.md point 3) —
     // auto-add one if the host enabled gating + tiered mode and didn't already add a task of
@@ -693,202 +732,23 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
       }
 
       setCreationProgress('Saving campaign details…')
-      // Off-chain metadata: image/descriptions/reward name + the allocation policy and
-      // humanity-gating flag the pipeline will read at tree-build time (BR-G2).
-      try {
-        const authProvider = new BrowserProvider((window as any).ethereum)
-        const signer = await signAuthMessage(authProvider)
-        await fetch(`/api/campaigns/${campaignId}/image`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            imageUrl: data.imageUrl || PLACEHOLDER_IMAGE_URL,
-            signature: signer.signature,
-            message: signer.message,
-            shortDescription: data.shortDescription || '',
-            longDescription: data.description || '',
-            rewardType: data.reward.type,
-            // 'None' is rejected earlier in onSubmit (the type-guard toast + early return above),
-            // so only ERC20/ERC721 ever reach here.
-            rewardName:
-              data.reward.type === 'ERC20'
-                ? `${data.reward.amount} token pool`
-                : `${parseIdList(data.reward.tokenIds).length} ${data.reward.nftStandard} item(s)`,
-            humanityGated: data.humanityGated,
-            // Descriptive only — the chain is authoritative for which mode a campaign actually
-            // committed to. Tiered campaigns never go through the Merkle allocation pipeline
-            // (src/lib/allocation.ts), so this label is informational/analytics, not consumed
-            // by any settlement logic.
-            allocationPolicy:
-              data.reward.type === 'ERC20' && data.reward.settlementMode !== 'MERKLE'
-                ? `ON_CHAIN_${data.reward.settlementMode}`
-                : 'EQUAL_SPLIT',
-          }),
-        })
-      } catch (metadataError) {
-        console.warn('Failed to save campaign metadata:', metadataError)
-      }
-
-      // Per-task off-chain metadata (Discord/Telegram/Humanity/payment) — still off-chain and
-      // orthogonal to the v0.6.0 chain rewrite. The route is host-only and fetch() doesn't throw
-      // on a 4xx, so refusals are collected and reported instead of disappearing into a log.
-      const failedTaskSettings: number[] = []
-      const postTaskMetadata = async (taskIndex: number, init: RequestInit) => {
-        const res = await fetch('/api/campaign-task-metadata', init)
-        if (!res.ok) {
-          failedTaskSettings.push(taskIndex)
-          console.warn(`Task ${taskIndex} settings were not saved (HTTP ${res.status})`)
-        }
-      }
-      for (let i = 0; i < data.tasks.length; i++) {
-        const task = data.tasks[i]
-        try {
-          if (task.type === 'JOIN_DISCORD' && task.discordInviteLink) {
-            await postTaskMetadata(i, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                campaignId: Number(campaignId),
-                taskIndex: i,
-                taskType: task.type,
-                // Canonical https link (validated on Continue; the API checks it again).
-                discordInviteLink: normalizeDiscordInvite(task.discordInviteLink) ?? task.discordInviteLink,
-                discordServerId: task.verificationData,
-              }),
-            })
-          } else if (task.type === 'JOIN_TELEGRAM' && task.telegramInviteLink) {
-            await postTaskMetadata(i, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                campaignId: Number(campaignId),
-                taskIndex: i,
-                taskType: task.type,
-                telegramChatId: task.verificationData,
-                telegramInviteLink: normalizeTelegramInvite(task.telegramInviteLink) ?? task.telegramInviteLink,
-              }),
-            })
-          } else if (task.type === 'HUMANITY_VERIFICATION') {
-            const preset = (task as any).humanityPreset
-            await postTaskMetadata(i, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                campaignId: Number(campaignId),
-                taskIndex: i,
-                taskType: task.type,
-                metadata: {
-                  humanityPreset:
-                    Array.isArray(preset) && preset.length > 0
-                      ? preset
-                      : [preset ?? 'is_human'],
-                },
-              }),
-            })
-          } else if (
-            task.type === 'SOCIAL_FOLLOW' ||
-            task.type === 'SOCIAL_LIKE' ||
-            task.type === 'RETWEET' ||
-            task.type === 'SOCIAL_POST'
-          ) {
-            // X task fields (#45). Normalised here; re-validated wherever they're used (intent
-            // links, proof-by-post).
-            const post = parseXPostUrl(task.xPostUrl)
-            const metadata =
-              task.type === 'SOCIAL_FOLLOW'
-                ? { xHandle: normalizeXHandle(task.xHandle) }
-                : task.type === 'SOCIAL_POST'
-                  ? { xRequiredText: normalizeRequiredText(task.xRequiredText) }
-                  : { xPostId: post?.id ?? null, xPostUrl: post?.url ?? null }
-            await postTaskMetadata(i, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ campaignId: Number(campaignId), taskIndex: i, taskType: task.type, metadata }),
-            })
-          } else if (task.type === 'ONCHAIN_TX' && task.paymentRequired) {
-            await postTaskMetadata(i, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                campaignId: Number(campaignId),
-                taskIndex: i,
-                taskType: task.type,
-                metadata: {
-                  paymentRequired: true,
-                  paymentRecipient: task.paymentRecipient,
-                  // Always the deployment chain (never a form value), so a Sepolia
-                  // app can't save a mainnet payment task.
-                  chainId: DEPLOYMENT_CHAIN.id,
-                  network: DEPLOYMENT_CHAIN.network,
-                  tokenAddress: task.tokenAddress || null,
-                  tokenSymbol: task.tokenSymbol,
-                  amount: task.amount,
-                  amountDisplay: task.amountDisplay,
-                },
-              }),
-            })
-          }
-        } catch (e) {
-          failedTaskSettings.push(i)
-          console.warn(`Failed to store metadata for task ${i}:`, e)
-        }
-      }
-
-      // Metadata for the auto-injected HUMANITY_VERIFICATION task (if any) — it's appended
-      // after every form-entered task, so its on-chain index is data.tasks.length. Defaults to
-      // the 'is_human' preset since the host never configured one for a task they didn't add.
-      if (needsAutoHumanityTask) {
-        try {
-          await postTaskMetadata(data.tasks.length, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              campaignId: Number(campaignId),
-              taskIndex: data.tasks.length,
-              taskType: 'HUMANITY_VERIFICATION',
-              metadata: { humanityPreset: ['is_human'] },
-            }),
-          })
-        } catch (e) {
-          failedTaskSettings.push(data.tasks.length)
-          console.warn('Failed to store metadata for auto-injected humanity task:', e)
-        }
-      }
-      if (failedTaskSettings.length > 0) {
-        toast({
-          variant: 'destructive',
-          title: "Some task settings weren't saved",
-          description: `Task ${failedTaskSettings.map((n) => n + 1).join(', ')} couldn't be configured, so participants can't verify ${failedTaskSettings.length === 1 ? 'it' : 'them'}. Don't open the campaign yet — contact support.`,
-          duration: 15000,
-        })
-      }
-
+      const notSaved = await save(campaignSaves({ campaignId, data, cover, autoHumanityTask: needsAutoHumanityTask }))
+      setUnsaved(notSaved)
       setCreatedCampaignId(campaignId)
       setWizardPhase('created')
       setCreationProgress(null)
-      toast({
-        title: 'Campaign created',
-        description: `Campaign ${campaignId} is funded and ready — open it when you're ready to go live.`,
-      })
+      if (notSaved.length === 0) toastCreated(campaignId)
     } catch (e) {
       setCreationProgress(null)
-      // Error toast is already shown by the underlying web3-service call. Only clean up the
-      // uploaded image if we never got as far as creating the on-chain campaign — once it
-      // exists, the image is legitimately attached to it even if a later step failed.
-      if (
-        !campaignId &&
-        uploadedImageUrl &&
-        uploadedImageUrl !== PLACEHOLDER_IMAGE_URL
-      ) {
-        cleanupOrphanedImage(uploadedImageUrl)
-      }
+      // Error toast is already shown by the underlying web3-service call. An uploaded image stays:
+      // the form still shows it, and clicking Create again uses it.
     } finally {
       setIsLoading(false)
     }
   }
   useEffect(() => {
-    uploadedImageUrlRef.current = uploadedImageUrl
-  }, [uploadedImageUrl])
+    uploadedImageRef.current = uploadedImage
+  }, [uploadedImage])
 
   // FR-H5: read live whether a protocol fee module is registered, so the funding
   // itemization on the review step is honest rather than hardcoded.
@@ -906,46 +766,19 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
     campaignCreatedRef.current = campaignCreated
   }, [campaignCreated])
 
-  // Cleanup orphaned image when component unmounts without successful campaign creation
+  // Leaving without creating the campaign: delete the image that was uploaded for it. Refs, because
+  // this has to see the latest values, not the ones from the first render.
   useEffect(() => {
     return () => {
-      // Only cleanup if campaign was NOT successfully created
-      // IMPORTANT: Use ref to get the latest value, not the stale closure value
-      if (campaignCreatedRef.current) {
-        console.log(
-          '✅ Campaign was created successfully, skipping image cleanup',
-        )
-        return
-      }
-
-      // If user navigates away and there's an uploaded image that wasn't used
-      const imageUrl = uploadedImageUrlRef.current || form.getValues('imageUrl')
-      if (
-        imageUrl &&
-        imageUrl !== PLACEHOLDER_IMAGE_URL &&
-        imageUrl.includes('utfs.io')
-      ) {
-        // Only cleanup if it's an UploadThing URL (not external URL)
-        console.log('🗑️ Cleaning up orphaned image on unmount:', imageUrl)
-        cleanupOrphanedImage(imageUrl)
-      }
-    }
-  }, [])
-
-  const cleanupOrphanedImage = async (imageUrl: string) => {
-    try {
-      console.log('🗑️ Cleaning up orphaned image:', imageUrl)
-      await fetch('/api/uploadthing/cleanup', {
+      if (campaignCreatedRef.current || !uploadedImageRef.current) return
+      const { url, token } = uploadedImageRef.current
+      fetch('/api/uploadthing/cleanup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageUrl }),
-      })
-      console.log('✅ Orphaned image cleaned up')
-    } catch (error) {
-      // Silently fail - this is a cleanup operation
-      console.warn('⚠️ Failed to cleanup orphaned image:', error)
+        body: JSON.stringify({ imageUrl: url, uploadToken: token }),
+      }).catch((error) => console.warn('Failed to clean up the uploaded image:', error))
     }
-  }
+  }, [])
 
   const nextStep = async () => {
     let fieldsToValidate:
@@ -1189,9 +1022,12 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
   }
 
   const created = step === 4 && wizardPhase === 'created' && !!createdCampaignId
-  const meta = created
-    ? { title: 'Your campaign is a draft.', lead: 'Open it now, or later from your dashboard.' }
-    : STEPS[step - 1]
+  const notSaved = created && unsaved.length > 0
+  const meta = notSaved
+    ? { title: 'Your campaign isn’t fully saved.', lead: 'It’s created and funded as a draft. Save the rest before you open it.' }
+    : created
+      ? { title: 'Your campaign is a draft.', lead: 'Open it now, or later from your dashboard.' }
+      : STEPS[step - 1]
   const summaryErrors = summaryFor === step ? collectErrors(form.formState.errors as Record<string, unknown>, STEP_FIELDS[step] ?? []) : []
   const errors = form.formState.errors
   const rewardErrors = (errors.reward ?? {}) as Record<string, { message?: string } | undefined>
@@ -1266,7 +1102,11 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
         lead={meta.lead}
       />
 
-      {created ? (
+      {notSaved ? (
+        <div className="mt-10">
+          <NotSaved campaignId={createdCampaignId!} unsaved={unsaved} isSaving={isLoading} onRetry={retrySave} />
+        </div>
+      ) : created ? (
         <div className="mt-10">
           <GoLiveChecklist
             campaignId={createdCampaignId!}
@@ -1380,13 +1220,14 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                             <div className="grid gap-3">
                               {/* The placeholder is the form's "no image" value, so it renders as the empty dropzone. */}
                               <CampaignImageUpload
-                                value={uploadedImageUrl || (field.value !== PLACEHOLDER_IMAGE_URL && isHttpUrl(field.value) ? field.value : null)}
-                                onUploadComplete={(url) => {
-                                  setUploadedImageUrl(url)
-                                  form.setValue('imageUrl', url, { shouldValidate: true })
+                                address={address}
+                                value={cover?.url ?? (field.value !== PLACEHOLDER_IMAGE_URL && isHttpUrl(field.value) ? field.value : null)}
+                                onUploadComplete={(image) => {
+                                  setUploadedImage({ ...image, wallet: address })
+                                  form.setValue('imageUrl', PLACEHOLDER_IMAGE_URL, { shouldValidate: true })
                                 }}
                                 onRemove={() => {
-                                  setUploadedImageUrl(null)
+                                  setUploadedImage(null)
                                   form.setValue('imageUrl', PLACEHOLDER_IMAGE_URL, { shouldValidate: true })
                                 }}
                               />
@@ -1394,11 +1235,11 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                                 {...p}
                                 placeholder="Or paste an image URL"
                                 {...field}
-                                value={uploadedImageUrl || (field.value === PLACEHOLDER_IMAGE_URL ? '' : field.value)}
+                                value={cover?.url ?? (field.value === PLACEHOLDER_IMAGE_URL ? '' : field.value)}
                                 onChange={(e) => {
                                   // Clearing the input means "no image", not an invalid URL.
                                   field.onChange(e.target.value.trim() || PLACEHOLDER_IMAGE_URL)
-                                  setUploadedImageUrl(null)
+                                  setUploadedImage(null)
                                 }}
                               />
                             </div>
@@ -1830,7 +1671,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                 {step === 4 &&
                   (() => {
                     const v = form.getValues()
-                    const coverUrl = v.imageUrl && v.imageUrl !== PLACEHOLDER_IMAGE_URL ? v.imageUrl : null
+                    const coverUrl = cover?.url ?? (v.imageUrl && v.imageUrl !== PLACEHOLDER_IMAGE_URL ? v.imageUrl : null)
                     // reward is a union by type; path reads keep each field typed regardless.
                     const amount = form.getValues('reward.amount')
                     const tokenAddress = form.getValues('reward.tokenAddress') || ''
@@ -1865,7 +1706,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                       rewardType === 'ERC20' && settlementMode === 'RANK_TIERED' ? { label: 'Set the rank tiers', done: pendingTiersSet } : null,
                       rewardType === 'ERC20' && settlementMode === 'SCORE_TIERED' ? { label: 'Set the score tiers and task points', done: pendingTiersSet } : null,
                       v.maxParticipants ? { label: 'Set the participant cap', done: pendingCapSet } : null,
-                      { label: 'Sign a message to save the image and descriptions (no gas)', done: false },
+                      { label: 'Save the image, descriptions and task settings (no transaction)', done: false },
                     ].filter((x): x is { label: string; done: boolean } => !!x)
 
                     return (
@@ -1950,7 +1791,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                             ))}
                           </ol>
                           <p className="text-[0.8125rem] leading-relaxed text-ink-2">
-                            Your wallet asks you to confirm each step. If one fails, click Create again and the finished steps are skipped. The campaign is created as a draft; you open it to participants in a separate, final step.
+                            Your wallet asks you to confirm each transaction. If one fails, click Create again and the finished steps are skipped. The campaign is created as a draft; you open it to participants in a separate, final step.
                           </p>
                         </section>
                       </>
@@ -1967,12 +1808,14 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                   ) : (
                     <span />
                   )}
+                  {/* Two buttons, not one that changes type: otherwise the click on Continue lands on
+                      the submit button and creates the campaign before the host has seen the review. */}
                   {step < 4 ? (
-                    <Button onClick={nextStep}>
+                    <Button key="continue" onClick={nextStep}>
                       Continue to {STEPS[step].name.toLowerCase()} <span aria-hidden="true">→</span>
                     </Button>
                   ) : (
-                    <Button type="submit" loading={isLoading}>
+                    <Button key="create" type="submit" loading={isLoading}>
                       {creationProgress || (campaignCreated ? 'Finish setup' : 'Create campaign')}
                     </Button>
                   )}

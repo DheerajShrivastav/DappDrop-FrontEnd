@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { CreateCampaign, type WizardFixture, type WizardWallet } from '../../create-campaign/_components/create-campaign'
 import type { CampaignFormValues } from '../../create-campaign/_components/campaign-form'
+import { campaignSaves } from '../../create-campaign/_components/campaign-save'
 
 // Example data only: nothing here is read from or sent to the chain.
 const ADDR = '0x3f9c4b1e8d2a7c6f5e0b9a8d7c6e5f4a3b2ca1e2'
@@ -106,6 +107,21 @@ const STATES: Record<string, { wallet: WizardWallet; fixture: WizardFixture; not
     wallet: host,
     fixture: { step: 4, campaignCreated: true, values: full(erc20({ tokenAddress: TOKEN })) },
     note: 'Step 4 after a failed funding tx: step 01 Done, Create again skips it',
+  },
+  'created-not-saved': {
+    wallet: host,
+    fixture: {
+      step: 4,
+      phase: 'created',
+      createdCampaignId: '12',
+      submittedEndDate: new Date(Date.now() + 7 * DAY),
+      values: full(erc20()),
+      unsaved: campaignSaves({ campaignId: '12', data: { ...full(erc20()), imageUrl: 'https://example.com/cover.png', humanityGated: true } as CampaignFormValues, cover: null, autoHumanityTask: false }).map((save) => ({
+        ...save,
+        reason: 'Approve the sign-in message in your wallet, then try again.',
+      })),
+    },
+    note: 'Created phase, but the last step wasn’t saved: Try again, no Open campaign',
   },
   created: { wallet: host, fixture: { step: 4, phase: 'created', createdCampaignId: '12', submittedEndDate: new Date(Date.now() + 7 * DAY), values: full(erc20()) }, note: 'Created phase' },
   'created-expired': {

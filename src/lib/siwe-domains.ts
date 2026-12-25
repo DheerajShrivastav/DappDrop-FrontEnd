@@ -112,6 +112,9 @@ export function describeSiweDomain(domain: string | undefined): string {
 export const SIWE_ERROR_WRONG_SITE = (domain: string | undefined) =>
   `Sign-in message is for a different site (${describeSiweDomain(domain)}). Open the app at its official address and try again.`
 
+export const SIWE_ERROR_CODE_EXPIRED =
+  'This sign-in request has expired or was already used. Please try connecting again.'
+
 /**
  * Why a message that got past the domain check still failed viem's validateSiweMessage, so the
  * client can say something actionable. The order mirrors that function's checks.
@@ -122,7 +125,7 @@ export function siweFailureReason(
   now: Date,
 ): string {
   if (message.nonce !== expectedNonce) {
-    return 'Sign-in nonce expired or was already used. Please try connecting again.'
+    return SIWE_ERROR_CODE_EXPIRED
   }
   if (
     (message.expirationTime && now >= message.expirationTime) ||

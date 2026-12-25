@@ -119,7 +119,7 @@ check('undefined', describeSiweDomain(undefined), 'no domain')
 
 console.log('--- siweFailureReason')
 const now = new Date('2026-10-01T12:00:00Z')
-check('wrong nonce', siweFailureReason({ nonce: 'x' }, 'y', now).includes('nonce'), true)
+check('wrong nonce', siweFailureReason({ nonce: 'x' }, 'y', now).includes('already used'), true)
 check('expired', siweFailureReason({ nonce: 'y', expirationTime: new Date('2026-10-01T11:00:00Z') }, 'y', now).includes('expired'), true)
 check('not yet valid', siweFailureReason({ nonce: 'y', notBefore: new Date('2026-10-01T13:00:00Z') }, 'y', now).includes('expired'), true)
 check('otherwise malformed', siweFailureReason({ nonce: 'y' }, 'y', now).includes('malformed'), true)

@@ -9,26 +9,19 @@
                             ↓
 ┌─────────────────────────────────────────────────────────────┐
 │ 1. Image uploaded to UploadThing                            │
-│    Result: New URL (e.g., https://utfs.io/f/new123.png)     │
+│    Result: its URL and an upload token                      │
 └─────────────────────────────────────────────────────────────┘
                             ↓
 ┌─────────────────────────────────────────────────────────────┐
 │ 2. POST /api/campaigns/[id]/image                           │
-│    - Fetch existing campaign from DB                        │
-│    - Extract old image URL (e.g., https://utfs.io/f/old.png)│
+│    - Session, and the host checked on-chain                 │
+│    - The upload token is checked                            │
+│    - CampaignCache.imageUrl = the new URL                   │
 └─────────────────────────────────────────────────────────────┘
                             ↓
 ┌─────────────────────────────────────────────────────────────┐
-│ 3. Delete old image from UploadThing                        │
-│    - Extract file key: "old.png"                            │
-│    - Call: utapi.deleteFiles("old.png")                     │
-│    - ✅ Old image removed from storage                      │
-└─────────────────────────────────────────────────────────────┘
-                            ↓
-┌─────────────────────────────────────────────────────────────┐
-│ 4. Update database with new URL                             │
-│    - CampaignCache.imageUrl = new123.png                    │
-│    - ✅ Campaign displays new image                         │
+│ 3. The earlier uploaded file is deleted                     │
+│    - Skipped if another campaign still shows it             │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -41,7 +34,7 @@
                             ↓
 ┌─────────────────────────────────────────────────────────────┐
 │ 1. Image uploaded to UploadThing                            │
-│    - URL stored in form state (uploadedImageUrl)            │
+│    - URL and token kept in uploadedImage state              │
 └─────────────────────────────────────────────────────────────┘
                             ↓
 ┌─────────────────────────────────────────────────────────────┐
@@ -73,28 +66,25 @@
                             ↓
 ┌─────────────────────────────────────────────────────────────┐
 │ 1. Image uploaded to UploadThing                            │
-│    - URL: https://utfs.io/f/orphan123.png                   │
-│    - Stored in uploadedImageUrl state                       │
+│    - URL and token kept in uploadedImage state              │
 └─────────────────────────────────────────────────────────────┘
                             ↓
 ┌─────────────────────────────────────────────────────────────┐
-│ 2. User navigates away (clicks back, closes tab, etc)       │
+│ 2. User navigates away inside the site                      │
 │    - Form not submitted                                     │
 │    - Campaign never created                                 │
 └─────────────────────────────────────────────────────────────┘
                             ↓
 ┌─────────────────────────────────────────────────────────────┐
 │ 3. useEffect cleanup runs on unmount                        │
-│    - Detects uploadedImageUrl exists                        │
-│    - Checks if URL contains "utfs.io"                       │
+│    - Only for a file uploaded in this form                  │
 └─────────────────────────────────────────────────────────────┘
                             ↓
 ┌─────────────────────────────────────────────────────────────┐
 │ 4. Cleanup orphaned image                                   │
-│    - DELETE /api/campaigns/0/image                          │
-│    - Extract file key: "orphan123.png"                      │
-│    - Call: utapi.deleteFiles("orphan123.png")               │
-│    - ✅ Orphaned image removed from storage                 │
+│    - POST /api/uploadthing/cleanup                          │
+│      { imageUrl, uploadToken }                              │
+│    - Session and token checked, then the file is deleted    │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -107,7 +97,7 @@
                             ↓
 ┌─────────────────────────────────────────────────────────────┐
 │ 1. Image uploaded to UploadThing                            │
-│    - URL stored in uploadedImageUrl state                   │
+│    - URL and token kept in uploadedImage state              │
 └─────────────────────────────────────────────────────────────┘
                             ↓
 ┌─────────────────────────────────────────────────────────────┐
@@ -117,21 +107,13 @@
 └─────────────────────────────────────────────────────────────┘
                             ↓
 ┌─────────────────────────────────────────────────────────────┐
-│ 3. Cleanup in catch block                                   │
-│    - Check if uploadedImageUrl exists                       │
-│    - Call cleanupOrphanedImage(uploadedImageUrl)            │
+│ 3. The image stays, and so does the form                    │
+│    - The user can click Create again                        │
 └─────────────────────────────────────────────────────────────┘
                             ↓
 ┌─────────────────────────────────────────────────────────────┐
-│ 4. Delete orphaned image                                    │
-│    - DELETE /api/campaigns/0/image                          │
-│    - utapi.deleteFiles(fileKey)                             │
-│    - ✅ Orphaned image removed from storage                 │
-└─────────────────────────────────────────────────────────────┘
-                            ↓
-┌─────────────────────────────────────────────────────────────┐
-│ 5. User can retry campaign creation                         │
-│    - Can upload new image if desired                        │
+│ 4. The user leaves without creating the campaign            │
+│    - Cleaned up as in scenario 3                            │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -139,16 +121,16 @@
 
 ### extractFileKeyFromUrl Function
 ```typescript
-Input:  "https://utfs.io/f/abc123.png"
-Output: "abc123.png"
+Input:  "https://<app id>.ufs.sh/f/abc123"
+Output: "abc123"
 
 Used to extract the file key that UploadThing needs for deletion.
 ```
 
 ### Cleanup Conditions
-1. ✅ URL contains "utfs.io" (UploadThing URL)
-2. ✅ URL is not placeholder ("https://placehold.co/600x400")
-3. ✅ URL is different from saved URL (for updates)
+1. ✅ `extractFileKeyFromUrl` finds a key: an https link on `*.ufs.sh` or `utfs.io`
+2. ✅ The signed-in wallet uploaded the file (its upload token)
+3. ✅ The file is different from the saved one (for updates)
 
 ### Error Handling
 All cleanup operations fail silently:

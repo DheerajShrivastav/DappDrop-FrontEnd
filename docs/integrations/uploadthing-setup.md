@@ -7,7 +7,7 @@ This application uses [UploadThing](https://uploadthing.com) for campaign image 
 ## Features
 
 - ✅ Type-safe file uploads with 4MB max size
-- ✅ Authentication via wallet address
+- ✅ Needs the wallet's sign-in session
 - ✅ Direct database integration (no ghost uploads)
 - ✅ Host-only access control
 - ✅ Automatic fallback to placeholder images
@@ -63,9 +63,8 @@ Located at `src/components/campaign-image-upload.tsx`
 
 ```tsx
 <CampaignImageUpload
-  campaignId={123}
-  userAddress="0x..."
-  onUploadComplete={(url) => console.log('Uploaded:', url)}
+  address={address}
+  onUploadComplete={({ url, token }) => console.log('Uploaded:', url)}
 />
 ```
 
@@ -87,10 +86,12 @@ Located at `src/components/campaign-image-upload.tsx`
 
 ### Security
 
-- ✅ **Authentication**: Requires wallet address
-- ✅ **Authorization**: Only campaign host can upload
+- ✅ **Authentication**: Requires the wallet's sign-in session
+- ✅ **Authorization**: Only the campaign's host can save its cover, and an uploaded file needs its uploader's token
 - ✅ **Validation**: 4MB max, image types only
-- ✅ **Database check**: Verifies `hostAddress` matches uploader
+- ✅ **On-chain check**: The contract says who hosts the campaign
+
+Details: [security-implementation.md](../architecture/security-implementation.md)
 
 ### API Endpoints
 
@@ -102,8 +103,8 @@ Save uploaded image URL to database.
 
 ```json
 {
-  "imageUrl": "https://utfs.io/...",
-  "userAddress": "0x..."
+  "imageUrl": "https://<app id>.ufs.sh/f/<key>",
+  "uploadToken": "..."
 }
 ```
 
@@ -136,7 +137,7 @@ Retrieve campaign image URL.
 
 - Ensure wallet is connected
 - Verify you are the campaign host
-- Check `userAddress` is being passed correctly
+- Sign in again if the session has expired
 
 ### Image Not Displaying
 
