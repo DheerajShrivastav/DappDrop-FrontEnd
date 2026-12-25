@@ -48,6 +48,7 @@ const PARTICIPATION_CACHE_TTL_MS = 30 * 1000
 const MAX_LOG_RANGE_FALLBACK = 2000
 const PARTICIPANT_QUERY_CONCURRENCY = 3
 const NFT_READ_CONCURRENCY = 10
+const OPEN_READ_TIMEOUT_MS = 15 * 1000
 const PAUSED_CACHE_TTL_MS = 30 * 1000
 const HOST_ROLE_CACHE_TTL_MS = 30 * 1000
 
@@ -1891,6 +1892,21 @@ export const becomeHost = async () => {
   }
 }
 
+/** An RPC that never answers must not leave a button spinning: reject after `ms`. */
+const withTimeout = async <T>(read: Promise<T>, ms: number): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      read,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('The network didn’t answer in time.')), ms)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * Is a reward locked for this campaign, read straight from the chain: tokens through the
  * settlement read, NFTs through the module the contract pins at the first deposit. Throws when a
@@ -1944,7 +1960,7 @@ export const openCampaign = async (
     // the chain didn't answer.
     let lock: RewardLock
     try {
-      lock = await getRewardLockOnChain(campaignId)
+      lock = await withTimeout(getRewardLockOnChain(campaignId), OPEN_READ_TIMEOUT_MS)
     } catch (readError) {
       console.error(`Could not read the locked reward of campaign ${campaignId}:`, readError)
       lock = 'unknown'
