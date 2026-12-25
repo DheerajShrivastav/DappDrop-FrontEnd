@@ -88,6 +88,16 @@ export function normalizePresets(value: string | string[] | undefined | null): s
   return [value]
 }
 
+/**
+ * What a task asks for on top of the human check itself, e.g. ['kyc_passed']. `is_human` is always
+ * checked, whether or not the task lists it. Entries the app doesn't know are kept, so a task it
+ * can't read is never treated as a plain human check.
+ */
+export function extraPresets(configured: unknown): string[] {
+  const presets = normalizePresets(configured as string | string[] | undefined | null).map(String)
+  return Array.from(new Set(presets)).filter((p) => p !== DEFAULT_PRESET)
+}
+
 /** Validates that a string is a known preset key. */
 export function isValidPreset(preset: string): preset is HumanityPreset {
   return HUMANITY_PRESETS.some((p) => p.preset === preset)

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { countsAsHuman } from '@/lib/humanity-person';
 import { prisma } from '@/lib/prisma';
 import { getCampaignParticipantAddresses } from '@/lib/web3-service';
 
@@ -33,12 +34,13 @@ export async function GET(
       select: {
         walletAddress: true,
         humanityVerified: true,
+        humanityIdHash: true,
       }
     });
 
     const userHumanityMap = new Map();
     for (const u of users) {
-      userHumanityMap.set(u.walletAddress.toLowerCase(), u.humanityVerified);
+      userHumanityMap.set(u.walletAddress.toLowerCase(), countsAsHuman(u));
     }
 
     // 3. Fetch Social Verifications

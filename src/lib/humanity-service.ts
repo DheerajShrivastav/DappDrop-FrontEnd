@@ -1,7 +1,17 @@
 // src/lib/humanity-service.ts
 // Server-side Humanity Protocol verification service (v2 - OAuth SDK based)
+import { Prisma } from '@prisma/client'
 import { prisma } from './prisma'
-import type { HumanityVerificationResponse } from './types'
+import {
+  countsAsHuman,
+  hashHumanityId,
+  humanityFailure,
+  presetDenied,
+  presetPassed,
+  readHumanityId,
+  type HumanityFailure,
+} from './humanity-person'
+import { DEFAULT_PRESET } from './humanity-presets'
 import { isValidEthereumAddress } from './validation-utils'
 import { HumanitySDK } from '@humanity-org/connect-sdk'
 
@@ -58,176 +68,119 @@ function getHumanitySDK(): HumanitySDK {
   return _humanitySdk
 }
 
+/** Humanity's own id for the person, readable with the same scope as the human check. */
+const PERSON_ID_PRESET = 'humanity_uuid'
+
+export type HumanityRefusal =
+  /** Too many checks from this wallet in the last hour. */
+  | 'rate_limited'
+  /** Humanity didn't accept the access token. */
+  | 'sign_in'
+  /** Humanity didn't confirm the person as human. */
+  | 'not_human'
+  /** Humanity confirmed a human but didn't give a usable id, so we can't tell which person it is. */
+  | 'no_person_id'
+  /** This person already verified another wallet. */
+  | 'other_wallet'
+  /** This wallet is already tied to another person. */
+  | 'other_person'
+  /** Humanity couldn't be reached or failed. */
+  | 'unavailable'
+
+export type HumanityCheck =
+  | { ok: false; reason: HumanityRefusal }
+  /** The wallet is verified. `extra` is the first extra preset Humanity didn't confirm, if any. */
+  | { ok: true; verifiedAt: string; extra: { preset: string; reason: HumanityFailure } | null }
+
 /**
- * Verify an access token against the Humanity Protocol server-side.
- * Uses the HumanitySDK.verifyPreset() to confirm the requested preset
- * directly with the protocol, ensuring the token is valid and the
- * user genuinely passes the check.
+ * Check the person behind an access token with Humanity, and tie them to `walletAddress`.
  *
- * @param accessToken - The OAuth access token to verify
- * @param preset - The Humanity preset to verify against (default: 'is_human')
- * @returns The verification result from the protocol
- * @throws Error if the token is invalid, expired, or verification fails
+ * The caller must pass the SESSION wallet and take `extras` from the task's stored settings. Only
+ * the human check decides the wallet's status; extras are reported back and never change it.
+ * Throws when the database fails, so a check that wasn't stored is never reported as done.
  */
-export async function verifyHumanityToken(
-  accessToken: string,
-  preset: string = 'is_human',
-): Promise<{ isHuman: boolean; verifiedAt?: string; presetChecked: string }> {
+export async function checkHumanity(params: {
+  walletAddress: string
+  accessToken: string
+  extras: string[]
+}): Promise<HumanityCheck> {
+  const wallet = params.walletAddress.toLowerCase()
+  if (!checkRateLimit(wallet)) return { ok: false, reason: 'rate_limited' }
+
   const sdk = getHumanitySDK()
-
-  const result = await sdk.verifyPreset({
-    accessToken,
-    preset,
-  })
-
-  return {
-    isHuman: result.value === true && result.status === 'valid',
-    verifiedAt: result.verifiedAt,
-    presetChecked: preset,
-  }
-}
-
-/**
- * Save humanity verification result after server-side validation.
- * The accessToken is verified against the Humanity Protocol before
- * persisting any result. The client-provided isHuman flag is ignored;
- * only the protocol's server-side response is trusted.
- *
- * @param walletAddress - The wallet address being verified
- * @param accessToken - The OAuth access token (required for server-side validation)
- * @param preset - The Humanity preset to verify against (default: 'is_human')
- */
-export async function saveHumanityVerification(
-  walletAddress: string,
-  accessToken: string,
-  preset: string = 'is_human',
-): Promise<HumanityVerificationResponse> {
-  try {
-    if (!walletAddress || !isValidEthereumAddress(walletAddress)) {
-      return {
-        is_human: false,
-        wallet_address: walletAddress,
-        error: 'Invalid wallet address format',
-      }
-    }
-
-    if (!accessToken) {
-      return {
-        is_human: false,
-        wallet_address: walletAddress,
-        error: 'Access token is required for verification',
-      }
-    }
-
-    if (!checkRateLimit(walletAddress)) {
-      return {
-        is_human: false,
-        wallet_address: walletAddress,
-        error: 'Rate limit exceeded. Please try again later.',
-      }
-    }
-
-    // Server-side verification: validate the token with Humanity Protocol
-    let protocolResult: { isHuman: boolean; verifiedAt?: string; presetChecked: string }
+  const ask = async (preset: string) => {
     try {
-      protocolResult = await verifyHumanityToken(accessToken, preset)
-    } catch (tokenError: any) {
-      console.error('Humanity Protocol token verification failed:', {
-        wallet: walletAddress,
-        error: tokenError.message,
-      })
-      return {
-        is_human: false,
-        wallet_address: walletAddress,
-        error: 'Access token verification failed. Token may be invalid or expired.',
-      }
-    }
-
-    // Persist the protocol-verified result (NOT the client-provided value)
-    await updateUserVerificationStatus(walletAddress, protocolResult.isHuman)
-
-    return {
-      is_human: protocolResult.isHuman,
-      wallet_address: walletAddress,
-      verified_at: protocolResult.verifiedAt ?? new Date().toISOString(),
-    }
-  } catch (error: any) {
-    console.error('Error saving humanity verification:', {
-      wallet: walletAddress,
-      error: error.message,
-    })
-
-    return {
-      is_human: false,
-      wallet_address: walletAddress,
-      error: error.message || 'Failed to save verification result',
+      return { answer: await sdk.verifyPreset({ accessToken: params.accessToken, preset }) }
+    } catch (e) {
+      const failure = humanityFailure(e)
+      // Code and status only: the error's text can repeat what was sent, the token included.
+      const { code, statusCode, name } = (e ?? {}) as { code?: string; statusCode?: number; name?: string }
+      console.error('[humanity] check failed:', { wallet, preset, failure, code: code ?? name, status: statusCode })
+      return { failure }
     }
   }
+  const [human, person, ...extras] = await Promise.all([DEFAULT_PRESET, PERSON_ID_PRESET, ...params.extras].map(ask))
+
+  if (!human.answer) return { ok: false, reason: human.failure === 'not_passed' ? 'not_human' : human.failure }
+
+  const read = person.answer && readHumanityId(person.answer)
+  const humanityIdHash = read && 'id' in read ? hashHumanityId(read.id) : null
+
+  if (!presetPassed(human.answer)) {
+    // A definite "no" about the person this wallet is tied to takes the status away again. About
+    // anyone else it says nothing about this wallet, so nothing changes.
+    if (presetDenied(human.answer) && humanityIdHash) {
+      await prisma.user.updateMany({
+        where: { walletAddress: wallet, humanityIdHash },
+        data: { humanityVerified: false, lastHumanityCheck: new Date() },
+      })
+    }
+    return { ok: false, reason: 'not_human' }
+  }
+
+  if (!humanityIdHash) {
+    if (read && 'reason' in read) console.error('[humanity] no usable person id:', { wallet, reason: read.reason })
+    const { failure } = person
+    return { ok: false, reason: !failure || failure === 'not_passed' ? 'no_person_id' : failure }
+  }
+
+  const refused = await linkWalletToPerson(wallet, humanityIdHash)
+  if (refused) return { ok: false, reason: refused }
+
+  const verifiedAt = human.answer.verifiedAt ?? new Date().toISOString()
+  for (const [i, { answer, failure }] of extras.entries()) {
+    if (answer && presetPassed(answer)) continue
+    return { ok: true, verifiedAt, extra: { preset: params.extras[i], reason: failure ?? 'not_passed' } }
+  }
+  return { ok: true, verifiedAt, extra: null }
 }
 
 /**
- * Legacy verify function — kept for backwards compatibility with verify-task route.
- * In v2, this checks cached DB status instead of calling the Humanity API.
- * For fresh verification, the client must go through the OAuth flow.
+ * Store "this wallet belongs to this person, and they are human". One person, one wallet: the
+ * update applies only while the wallet is free or already theirs, and the unique index on
+ * humanityIdHash refuses a second wallet, so both rules hold for requests that arrive together.
  */
-export async function verifyHumanity(
-  walletAddress: string,
-  forceRefresh: boolean = false,
-): Promise<HumanityVerificationResponse> {
+async function linkWalletToPerson(
+  wallet: string,
+  humanityIdHash: string,
+): Promise<'other_wallet' | 'other_person' | null> {
+  await prisma.user.createMany({ data: [{ walletAddress: wallet }], skipDuplicates: true })
   try {
-    if (!walletAddress || !isValidEthereumAddress(walletAddress)) {
-      return {
-        is_human: false,
-        wallet_address: walletAddress,
-        error: 'Invalid wallet address format',
-      }
-    }
-
-    // In v2, we can only check cached status server-side.
-    // Fresh verification requires the client OAuth flow.
-    const cachedVerification = await getCachedVerification(walletAddress)
-
-    if (cachedVerification) {
-      if (cachedVerification.isHuman) {
-        return {
-          is_human: true,
-          wallet_address: walletAddress,
-          verified_at: cachedVerification.verifiedAt.toISOString(),
-        }
-      }
-
-      // For negative results, only use cache if recent (within 1 hour)
-      const cacheAge =
-        Date.now() - cachedVerification.verifiedAt.getTime()
-      if (cacheAge < 60 * 60 * 1000) {
-        return {
-          is_human: false,
-          wallet_address: walletAddress,
-          verified_at: cachedVerification.verifiedAt.toISOString(),
-          error:
-            'Not verified. Please complete Humanity Protocol OAuth verification.',
-        }
-      }
-    }
-
-    // No valid cache — user needs to go through OAuth flow
-    return {
-      is_human: false,
-      wallet_address: walletAddress,
-      error:
-        'Verification required. Please complete Humanity Protocol verification.',
-    }
-  } catch (error: any) {
-    console.error('Error during humanity verification check:', {
-      wallet: walletAddress,
-      error: error.message,
+    const { count } = await prisma.user.updateMany({
+      where: { walletAddress: wallet, OR: [{ humanityIdHash: null }, { humanityIdHash }] },
+      data: {
+        humanityIdHash,
+        humanityVerified: true,
+        lastHumanityCheck: new Date(),
+        // A fresh successful check un-revokes: the stale marker would misrepresent the wallet's
+        // current state (verified but "revoked").
+        humanityRevokedAt: null,
+      },
     })
-
-    return {
-      is_human: false,
-      wallet_address: walletAddress,
-      error: error.message || 'Error checking verification status',
-    }
+    return count === 0 ? 'other_person' : null
+  } catch (e) {
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') return 'other_wallet'
+    throw e
   }
 }
 
@@ -242,6 +195,7 @@ async function getCachedVerification(
       where: { walletAddress: walletAddress.toLowerCase() },
       select: {
         humanityVerified: true,
+        humanityIdHash: true,
         lastHumanityCheck: true,
       },
     })
@@ -256,7 +210,7 @@ async function getCachedVerification(
     }
 
     return {
-      isHuman: user.humanityVerified || false,
+      isHuman: countsAsHuman(user),
       verifiedAt: user.lastHumanityCheck,
     }
   } catch (error) {
@@ -266,39 +220,6 @@ async function getCachedVerification(
       error,
     )
     return null
-  }
-}
-
-/**
- * Update user verification status in database
- */
-async function updateUserVerificationStatus(
-  walletAddress: string,
-  isHuman: boolean,
-): Promise<void> {
-  try {
-    await prisma.user.upsert({
-      where: { walletAddress: walletAddress.toLowerCase() },
-      update: {
-        humanityVerified: isHuman,
-        lastHumanityCheck: new Date(),
-        // A fresh successful verification un-revokes: a wallet that re-completes OAuth after a
-        // prior revocation is verified again, so the stale revocation marker must be cleared or
-        // it would misrepresent the wallet's current state (verified but "revoked").
-        ...(isHuman ? { humanityRevokedAt: null } : {}),
-      },
-      create: {
-        walletAddress: walletAddress.toLowerCase(),
-        humanityVerified: isHuman,
-        lastHumanityCheck: new Date(),
-      },
-    })
-  } catch (error) {
-    console.warn('Database error updating verification status:', {
-      wallet: walletAddress,
-      isHuman,
-      error,
-    })
   }
 }
 
@@ -335,8 +256,8 @@ export async function isUserVerified(walletAddress: string): Promise<boolean> {
  * silently exclude a genuinely-verified human from the allocation tree — locking them out of
  * rewards with no recourse, since a missing leaf can never be claimed.
  *
- * Reads the same persisted column (User.humanityVerified) the OAuth callback writes and the
- * relayer gate reads, so all three stay consistent on a single source of truth.
+ * Reads the same persisted columns checkHumanity writes, through the same rule as every other
+ * reader (countsAsHuman): verified AND tied to a person.
  */
 export async function isHumanityVerifiedDurable(walletAddress: string): Promise<boolean> {
   try {
@@ -345,9 +266,9 @@ export async function isHumanityVerifiedDurable(walletAddress: string): Promise<
     }
     const user = await prisma.user.findUnique({
       where: { walletAddress: walletAddress.toLowerCase() },
-      select: { humanityVerified: true },
+      select: { humanityVerified: true, humanityIdHash: true },
     })
-    return user?.humanityVerified ?? false
+    return countsAsHuman(user)
   } catch (error) {
     console.warn('Error reading durable humanity status:', walletAddress, error)
     // Fail CLOSED: on a read error, treat as unverified. For tree-build gating that means the
