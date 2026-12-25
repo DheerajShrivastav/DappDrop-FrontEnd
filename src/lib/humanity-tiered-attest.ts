@@ -1,5 +1,6 @@
 import 'server-only'
 
+import { extraPresets } from './humanity-presets'
 import { prisma } from './prisma'
 import { attestTaskCompletion } from './signer'
 import { hasCompletedTaskOnChain, getEntrypointReadContract } from './web3-service'
@@ -16,18 +17,32 @@ import { hasCompletedTaskOnChain, getEntrypointReadContract } from './web3-servi
  * POST /api/verify-task -> attestTaskCompletion flow once isUserVerified() is true — a
  * participant who visits a campaign and clicks "verify" on the task gets attested exactly like
  * any other task type. This function's job is narrower: fire that same attestation immediately
- * at OAuth-callback time, for humanity-gated tiered campaigns, WITHOUT requiring the participant
- * to separately visit and click verify per campaign — "one OAuth, once per wallet, ever" per the
- * doc's stated end-user experience.
+ * at OAuth-callback time, for the humanity-gated campaigns this wallet has ALREADY JOINED, so
+ * the participant doesn't have to visit and click verify in each one again.
+ *
+ * Only joined campaigns: recording a task for a wallet that isn't a participant yet makes it one
+ * (the contract adds it, up to the campaign's participant limit), and joining is the person's
+ * choice. The campaign they ran the check from is recorded by the route itself.
  *
  * Scope is bounded to keep this cheap and safe to run inline in the OAuth callback response:
  * only campaigns that are (a) humanity-gated (CampaignCache.humanityGated) AND (b) have an
- * actual HUMANITY_VERIFICATION task in CampaignTaskMetadata — both known from the DB, no RPC
- * scan of "every campaign" needed. Whether the campaign ended up tiered vs Merkle doesn't need
+ * actual HUMANITY_VERIFICATION task in CampaignTaskMetadata, both known from the DB, and then
+ * (c) joined on-chain. Tasks that ask for more than the human check are skipped: what passed here
+ * doesn't cover them. Whether the campaign ended up tiered vs Merkle doesn't need
  * to be checked here: attesting a HUMANITY_VERIFICATION task is harmless for a Merkle campaign
  * too (it's just a signed "task N complete" record; Merkle enforcement is the tree filter, not
  * this task), so no extra on-chain mode read is needed before deciding whether to attest.
  */
+
+/** Read straight from the chain. An unreadable answer counts as "not joined". */
+async function hasJoined(campaignId: number, walletAddress: string): Promise<boolean> {
+  try {
+    return Boolean(await getEntrypointReadContract().hasParticipated(campaignId, walletAddress))
+  } catch (e) {
+    console.warn('hasParticipated failed:', { campaignId, error: (e as Error)?.message })
+    return false
+  }
+}
 
 async function isCampaignAttestable(campaignId: number): Promise<boolean> {
   try {
@@ -52,9 +67,12 @@ export type AutoAttestResult = {
  * Best-effort, never throws — called from the verify-humanity route AFTER the OAuth
  * verification itself already succeeded and was persisted. A failure here must never turn a
  * successful humanity verification into an error response.
+ *
+ * @param alreadyHandled the task the request named, which the route records itself
  */
 export async function autoAttestHumanityTasksForWallet(
   walletAddress: string,
+  alreadyHandled: { campaignId: number; taskIndex: number } | null = null,
 ): Promise<AutoAttestResult> {
   const result: AutoAttestResult = { attempted: 0, attested: 0, errors: [] }
 
@@ -71,15 +89,20 @@ export async function autoAttestHumanityTasksForWallet(
         taskType: 'HUMANITY_VERIFICATION',
         campaignId: { in: gatedCampaigns.map((c) => c.campaignId) },
       },
-      select: { campaignId: true, taskIndex: true },
+      select: { campaignId: true, taskIndex: true, metadata: true },
     })
-    candidates = tasks
+    candidates = tasks.filter(
+      (t) =>
+        extraPresets((t.metadata as { humanityPreset?: unknown } | null)?.humanityPreset).length === 0 &&
+        !(t.campaignId === alreadyHandled?.campaignId && t.taskIndex === alreadyHandled.taskIndex),
+    )
   } catch (e) {
     result.errors.push(`DB lookup failed: ${(e as Error).message}`)
     return result
   }
 
   for (const { campaignId, taskIndex } of candidates) {
+    if (!(await hasJoined(campaignId, walletAddress))) continue
     result.attempted++
     try {
       const [attestable, alreadyDone] = await Promise.all([
