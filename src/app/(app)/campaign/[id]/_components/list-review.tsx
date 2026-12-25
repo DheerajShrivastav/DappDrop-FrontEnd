@@ -214,7 +214,7 @@ export function ListReview({
         </p>
       ) : (
         <div className="flex flex-wrap gap-3">
-          <Button variant={canPublish || problem?.kind === 'nobody_finished' ? 'secondary' : 'primary'} size="sm" onClick={onPropose} loading={isProposing}>
+          <Button variant={problem ? (problem.kind === 'nobody_finished' ? 'secondary' : 'primary') : allocation && !outdated ? 'secondary' : 'primary'} size="sm" onClick={onPropose} loading={isProposing}>
             {isProposing ? 'Proposing…' : problem?.kind === 'incomplete' ? 'Try again' : allocation || problem ? 'Propose it again' : 'Propose the list'}
           </Button>
           {nobody && (
