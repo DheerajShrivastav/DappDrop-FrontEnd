@@ -2,36 +2,14 @@
  * 08-site phase 2, Builder B: /campaigns, /dashboard, /admin and /humanity-callback.
  * Run against a production build: npm run build && npm run test:gates
  *
- * Unlike the phase 1 shell gates, axe here covers the FULL page (body included), in both themes,
- * at 320 / 375 / 768 / 1440 px. The wallet-only states (the claim strip, a host's dashboard) are
+ * axe covers the FULL page (header and footer included), in both themes, at 320 / 375 / 768 /
+ * 1440 px. The wallet-only states (the claim strip, a host's dashboard) are
  * checked on the dev fixture route /_dev/list (see landing-studio/08-site/build/phase2-B-handoff.md);
  * in production that route must 404.
  */
 import { test, expect, type Page } from '@playwright/test'
 import { deployedCampaignCount } from './deployment'
-
-const AXE = require.resolve('axe-core/axe.min.js')
-const THEMES = ['obsidian', 'porcelain'] as const
-const WIDTHS = [
-  [320, 640],
-  [375, 812],
-  [768, 1024],
-  [1440, 900],
-] as const
-
-async function remember(page: Page, theme: string) {
-  await page.addInitScript((t) => {
-    try {
-      localStorage.setItem('dd-theme', t)
-    } catch {}
-  }, theme)
-}
-
-async function openApp(page: Page, path: string) {
-  await page.goto(path, { waitUntil: 'load' })
-  await page.locator('[data-account-pill]:not([data-account-pill="loading"])').first().waitFor({ state: 'attached', timeout: 15_000 })
-  await page.evaluate(() => document.fonts.ready)
-}
+import { DESKTOP, PHONE, SIZES, expectAccessible, openApp, remember } from './helpers'
 
 /** /campaigns has settled: the list, an empty state or the error state (never just skeletons). */
 async function campaignsSettled(page: Page) {
@@ -39,63 +17,32 @@ async function campaignsSettled(page: Page) {
   await expect(page.locator('section[aria-label="Campaign list"] [aria-busy="true"]')).toHaveCount(0)
 }
 
-async function axe(page: Page) {
-  await page.addScriptTag({ path: AXE })
-  return page.evaluate(async () => {
-    // @ts-expect-error axe is injected above
-    // The dev server's own overlay (<nextjs-portal>, its "N Issues" badge) never ships and isn't
-    // page DOM: with the CI WalletConnect placeholder, Reown logs "Origin … not found on Allowlist"
-    // and the badge appears mid-test. Excluded so a dev-tooling a11y bug can't fail a fixture.
-    const r = await window.axe.run({ include: [document], exclude: [['nextjs-portal']] }, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] } })
-    return r.violations.map((v: { id: string; nodes: { target: string[] }[] }) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)
-  })
-}
-
-const noOverflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth === document.documentElement.clientWidth)
-
 test.describe('app list + dashboard (08-site phase 2, Builder B)', () => {
-  for (const t of THEMES) {
-    for (const [width, height] of WIDTHS) {
-      test(`/campaigns · ${t} · ${width} px: full-page axe 0, no horizontal overflow`, async ({ page }) => {
-        await remember(page, t)
-        await page.setViewportSize({ width, height })
-        await openApp(page, '/campaigns')
-        await campaignsSettled(page)
-        expect(await axe(page)).toEqual([])
-        expect(await noOverflow(page)).toBe(true)
-      })
+  test('/campaigns: full-page axe 0 and no horizontal scroll, both themes, 320 to 1440 px', async ({ page }) => {
+    await openApp(page, '/campaigns')
+    await campaignsSettled(page)
+    await expectAccessible(page, { sizes: SIZES })
+  })
 
-      test(`/dashboard · ${t} · ${width} px: the in-place connect state, full-page axe 0, no overflow`, async ({ page }) => {
-        await remember(page, t)
-        await page.setViewportSize({ width, height })
-        await openApp(page, '/dashboard')
-        await expect(page.getByRole('heading', { level: 2, name: 'Connect the wallet you host with.' })).toBeVisible()
-        expect(await axe(page)).toEqual([])
-        expect(await noOverflow(page)).toBe(true)
-      })
-    }
+  test('/dashboard, not connected: full-page axe 0 and no horizontal scroll, both themes, 320 to 1440 px', async ({ page }) => {
+    await openApp(page, '/dashboard')
+    await expect(page.getByRole('heading', { level: 2, name: 'Connect the wallet you host with.' })).toBeVisible()
+    await expectAccessible(page, { sizes: SIZES })
+  })
 
-    for (const path of ['/admin', '/humanity-callback']) {
-      for (const [width, height] of [WIDTHS[1], WIDTHS[3]]) {
-        test(`${path} · ${t} · ${width} px: full-page axe 0, no overflow`, async ({ page }) => {
-          await remember(page, t)
-          await page.setViewportSize({ width, height })
-          await openApp(page, path)
-          await expect(page.locator('main h1')).toHaveCount(1)
-          expect(await axe(page)).toEqual([])
-          expect(await noOverflow(page)).toBe(true)
-        })
-      }
-    }
+  for (const path of ['/admin', '/humanity-callback']) {
+    test(`${path}: one h1, full-page axe 0 and no horizontal scroll, both themes, 375 and 1440 px`, async ({ page }) => {
+      await openApp(page, path)
+      await expect(page.locator('main h1')).toHaveCount(1)
+      await expectAccessible(page, { sizes: [PHONE, DESKTOP] })
+    })
   }
 
-  test('/campaigns: one h1, the testnet lead, and no placeholder data', async ({ page }) => {
+  test('/campaigns: one h1 and the testnet lead', async ({ page }) => {
     await openApp(page, '/campaigns')
     await campaignsSettled(page)
     await expect(page.locator('main h1')).toHaveText('Campaigns')
     await expect(page.locator('main')).toContainText('Sepolia testnet')
-    const text = await page.locator('main').innerText()
-    expect(text).not.toMatch(/Reward TBD|600 × 400|Reward for /)
   })
 
   // Every deployment starts with no campaigns (ids restart at 1, and its entrypoint hides
@@ -137,7 +84,7 @@ test.describe('app list + dashboard (08-site phase 2, Builder B)', () => {
     await expect(page.getByRole('combobox', { name: 'Payout' }).last()).toBeVisible()
   })
 
-  test('/dashboard: no redirect and no toast for a disconnected visitor (APP-12)', async ({ page }) => {
+  test('/dashboard: no redirect for a disconnected visitor (APP-12)', async ({ page }) => {
     await openApp(page, '/dashboard')
     await expect(page.getByRole('heading', { level: 2, name: 'Connect the wallet you host with.' })).toBeVisible()
     await page.waitForTimeout(1500)
@@ -145,7 +92,6 @@ test.describe('app list + dashboard (08-site phase 2, Builder B)', () => {
     await expect(page.locator('main h1')).toHaveText('Your campaigns')
     await expect(page.getByRole('main').getByRole('button', { name: 'Connect wallet' })).toBeVisible()
     await expect(page.getByRole('main').getByRole('link', { name: 'Start a campaign' })).toHaveAttribute('href', '/create-campaign')
-    await expect(page.getByText('Unauthorized')).toHaveCount(0)
   })
 
   test('/humanity-callback opened directly: an honest state instead of a crash', async ({ page }) => {

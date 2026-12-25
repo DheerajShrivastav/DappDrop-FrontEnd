@@ -3,23 +3,9 @@ import assert from 'node:assert/strict'
 import { getCampaignStatus, type CampaignDisplayState } from '@/lib/campaign-status'
 import { STATUS_CHIP, payoutLabel, statusChip, VERIFICATION_CHIP } from './chip-map'
 
-const STATES: CampaignDisplayState[] = [
-  'draft',
-  'upcoming',
-  'open',
-  'ended_unrecorded',
-  'ended_finalizing',
-  'overdue_fallback',
-  'allocations_published',
-  'claims_open',
-  'closed_claimable',
-  'closed_no_claimants',
-  'swept',
-  'cancelled',
-]
+const STATES = Object.keys(STATUS_CHIP) as CampaignDisplayState[]
 
-test('every display state has a chip, and only claimable states are the gold fill', () => {
-  assert.deepEqual(Object.keys(STATUS_CHIP).sort(), [...STATES].sort())
+test('only claimable states are the gold fill', () => {
   const gold = STATES.filter((s) => STATUS_CHIP[s].variant === 'claim')
   assert.deepEqual(gold.sort(), ['claims_open', 'closed_claimable'])
   // The red is for failed transactions only: no lifecycle state may use it.

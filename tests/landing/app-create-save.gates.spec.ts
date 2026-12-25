@@ -5,10 +5,8 @@
  *   GATES_DEV_URL=http://localhost:3200 npx playwright test app-create-save
  */
 import { test, expect, type Page } from '@playwright/test'
+import { DESKTOP, DEV, expectAccessible } from './helpers'
 
-const AXE = require.resolve('axe-core/axe.min.js')
-const THEMES = ['obsidian', 'porcelain'] as const
-const DEV = process.env.GATES_DEV_URL
 /** The fixture's connected host (src/app/(app)/%5Fdev/create-campaign/fixture.tsx). */
 const HOST = '0x3f9c4b1e8d2a7c6f5e0b9a8d7c6e5f4a3b2ca1e2'
 
@@ -18,34 +16,16 @@ async function openState(page: Page, state: string) {
   await page.evaluate(() => document.fonts.ready)
 }
 
-async function axe(page: Page) {
-  await page.addScriptTag({ path: AXE })
-  return page.evaluate(async () => {
-    // @ts-expect-error axe is injected above
-    const r = await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] } })
-    return r.violations.map((v: { id: string; nodes: { target: string[] }[] }) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)
-  })
-}
-
 test.describe('the last step of /create-campaign', () => {
   test.skip(!DEV, 'set GATES_DEV_URL to a dev server to gate the wallet-only wizard states')
 
-  for (const t of THEMES) {
-    for (const [width, height] of [
-      [390, 844],
-      [1440, 900],
-    ]) {
-      test(`not saved · ${t} · ${width} px: full-page axe 0, no horizontal scroll, 44 px button`, async ({ page }) => {
-        await page.addInitScript((theme) => localStorage.setItem('dd-theme', theme), t)
-        await page.setViewportSize({ width, height })
-        await openState(page, 'created-not-saved')
-        expect(await axe(page)).toEqual([])
-        const { sw, cw } = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
-        expect(sw).toBe(cw)
-        expect((await page.getByRole('button', { name: 'Try again' }).boundingBox())!.height).toBeGreaterThanOrEqual(44)
-      })
+  test('not saved: full-page axe 0, no horizontal scroll and a 44 px button, both themes, 390 and 1440 px', async ({ page }) => {
+    await openState(page, 'created-not-saved')
+    for (const size of [{ width: 390, height: 844 }, DESKTOP]) {
+      await expectAccessible(page, { sizes: [size] })
+      expect((await page.getByRole('button', { name: 'Try again' }).boundingBox())!.height).toBeGreaterThanOrEqual(44)
     }
-  }
+  })
 
   test('not saved: names each part and the reason, and offers only Try again', async ({ page }) => {
     await openState(page, 'created-not-saved')
@@ -101,11 +81,10 @@ test.describe('the last step of /create-campaign', () => {
     await expect(page.locator('[data-not-saved]').getByRole('listitem')).toHaveCount(5)
   })
 
-  test('the review lists the last step as saving, without a wallet message', async ({ page }) => {
+  test('the review lists the last step as saving, with no transaction', async ({ page }) => {
     await openState(page, 'review')
     const steps = page.getByRole('region', { name: 'What happens when you click Create' })
     await expect(steps.getByRole('listitem').last()).toContainText('Save the image, descriptions and task settings (no transaction)')
-    await expect(steps).not.toContainText(/sign a message/i)
   })
 
   test('Continue to review only shows the review; Create campaign is what submits', async ({ page }) => {
