@@ -187,25 +187,67 @@ const GET_CAMPAIGNS_BY_HOST = gql`
   }
 `
 
-const GET_PARTICIPANT_ADDRESSES = gql`
-  query GetParticipantAddresses($campaignId: String!, $first: Int!, $skip: Int!) {
-    participations(where: { campaign: $campaignId }, first: $first, skip: $skip) {
+// Participants and claims are paged by id: the order never changes while paging, and unlike `skip`
+// there is no upper limit on how far it can go.
+const GET_PARTICIPANTS = gql`
+  query GetParticipants($campaignId: String!, $first: Int!, $after: ID!) {
+    participations(
+      where: { campaign: $campaignId, id_gt: $after }
+      orderBy: id
+      orderDirection: asc
+      first: $first
+    ) {
+      id
       participant
+      tasksCompleted
     }
   }
 `
 
-const GET_PARTICIPANTS = gql`
-  query GetParticipants($campaignId: String!, $first: Int!, $skip: Int!) {
-    participations(where: { campaign: $campaignId }, first: $first, skip: $skip) {
-      participant
-      tasksCompleted
-    }
-    claims(where: { campaign: $campaignId }, first: $first, skip: $skip) {
+const GET_CLAIMS = gql`
+  query GetClaims($campaignId: String!, $first: Int!, $after: ID!) {
+    claims(
+      where: { campaign: $campaignId, id_gt: $after }
+      orderBy: id
+      orderDirection: asc
+      first: $first
+    ) {
+      id
       account
     }
   }
 `
+
+type GraphParticipation = { id: string; participant: string; tasksCompleted: number }
+type GraphClaim = { id: string; account: string }
+
+const fetchAllParticipations = (client: GraphQLClient, campaignId: string) =>
+  fetchAllById<GraphParticipation>((first, after) =>
+    client
+      .request<{ participations: GraphParticipation[] }>(GET_PARTICIPANTS, { campaignId, first, after })
+      .then((d) => d.participations),
+  )
+
+const fetchAllClaims = (client: GraphQLClient, campaignId: string) =>
+  fetchAllById<GraphClaim>((first, after) =>
+    client
+      .request<{ claims: GraphClaim[] }>(GET_CLAIMS, { campaignId, first, after })
+      .then((d) => d.claims),
+  )
+
+/** Every row of an id-ordered query, one full page at a time. Exported for tests. */
+export async function fetchAllById<T extends { id: string }>(
+  fetchPage: (first: number, after: string) => Promise<T[]>,
+): Promise<T[]> {
+  const results: T[] = []
+  let after = ''
+  while (true) {
+    const page = await fetchPage(MAX_PAGE_SIZE, after)
+    results.push(...page)
+    if (page.length < MAX_PAGE_SIZE) return results
+    after = page[page.length - 1].id
+  }
+}
 
 async function fetchAllPages<T>(
   fetchPage: (first: number, skip: number) => Promise<T[]>,
@@ -436,14 +478,7 @@ export async function getGraphParticipantAddresses(
   const client = await getCompatibleClient()
   if (!client) return null
   try {
-    const participations = await fetchAllPages<{ participant: string }>((first, skip) =>
-      client
-        .request<{ participations: { participant: string }[] }>(
-          GET_PARTICIPANT_ADDRESSES,
-          { campaignId, first, skip },
-        )
-        .then((d) => d.participations),
-    )
+    const participations = await fetchAllParticipations(client, campaignId)
     return participations.map((p) => p.participant.toLowerCase())
   } catch (err) {
     console.error('[graph-service] getGraphParticipantAddresses failed:', err)
@@ -457,14 +492,13 @@ export async function getGraphParticipants(
   const client = await getCompatibleClient()
   if (!client) return null
   try {
-    // Single query returns participations + the set of accounts that have claimed.
-    const data = await client.request<{
-      participations: { participant: string; tasksCompleted: number }[]
-      claims: { account: string }[]
-    }>(GET_PARTICIPANTS, { campaignId, first: MAX_PAGE_SIZE, skip: 0 })
+    const [participations, claims] = await Promise.all([
+      fetchAllParticipations(client, campaignId),
+      fetchAllClaims(client, campaignId),
+    ])
 
-    const claimed = new Set(data.claims.map((c) => c.account.toLowerCase()))
-    return data.participations.map((p) => ({
+    const claimed = new Set(claims.map((c) => c.account.toLowerCase()))
+    return participations.map((p) => ({
       address: p.participant.toLowerCase(),
       tasksCompleted: p.tasksCompleted,
       claimed: claimed.has(p.participant.toLowerCase()),

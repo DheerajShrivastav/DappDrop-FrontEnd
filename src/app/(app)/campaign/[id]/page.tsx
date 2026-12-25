@@ -416,7 +416,11 @@ export default function CampaignDetailsPage() {
             address?.toLowerCase() === fetchedCampaign.host.toLowerCase()
 
           if (isHostForCampaign && fetchedCampaign.participants > 0) {
-            const addresses = await getCampaignParticipantAddresses(campaignId)
+            // Only the host's numbers need these; the rest of the page works without them.
+            const addresses = await getCampaignParticipantAddresses(campaignId).catch((e) => {
+              console.warn('Could not read the participants:', e)
+              return []
+            })
             setParticipantAddresses(addresses)
             const data = await getCampaignParticipants(fetchedCampaign)
             setParticipants(data)
