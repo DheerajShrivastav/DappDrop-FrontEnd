@@ -168,16 +168,14 @@ confirming before P0 build.
 
 ## 6. Auth / SIWE (FR-W3/W4)
 
-**Current:** `wallet-auth.ts` / `auth-utils.ts` use a homegrown
-`"Sign this message…\nNonce: <timestamp>"` signature with a max-age check; NextAuth + a
-`User` table exist. This is **SIWE-*like*, not EIP-4361**, and nonce is a client timestamp
-(no server-issued nonce, replay-guardable only by age).
+**Current:** done. Sign-in is EIP-4361 with a server-issued, signed and expiring nonce, and its
+session is the only way to sign in: see
+[architecture/security-implementation.md](architecture/security-implementation.md).
 
 **Required:** proper SIWE (EIP-4361) with server-issued nonce, one wallet ⇄ one session,
 off-chain accounts + Humanity status attached to the wallet (FR-W3/W4), CSRF/PKCE (NFR-20).
 
-**Verdict:** **changed** — the message/nonce scheme should move to real SIWE; the NextAuth
-session + `User`/`walletAddress` model is a **still-valid** foundation to build on.
+**Verdict:** **done**; the `User`/`walletAddress` model is a **still-valid** foundation to build on.
 
 ---
 

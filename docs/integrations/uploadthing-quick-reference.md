@@ -43,7 +43,7 @@ UPLOADTHING_APP_ID="your-app-id"
 
 ## 🔐 Security Features
 
-- ✅ Wallet-based authentication
+- ✅ Wallet sign-in session, and a token for each uploaded file
 - ✅ Campaign host verification
 - ✅ 4MB file size limit
 - ✅ Image types only
@@ -70,8 +70,8 @@ Save image URL to database
 
 ```json
 {
-  "imageUrl": "https://utfs.io/...",
-  "userAddress": "0x..."
+  "imageUrl": "https://<app id>.ufs.sh/f/<key>",
+  "uploadToken": "..."
 }
 ```
 

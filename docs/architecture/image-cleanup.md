@@ -23,96 +23,40 @@ When a host updates an existing campaign's image, the old image is automatically
 **Implementation Details:**
 - Location: `/src/app/api/campaigns/[campaignId]/image/route.ts`
 - When updating (`POST` request), the API:
-  1. Checks if there's an existing image URL
-  2. Verifies the new URL is different from the old one
-  3. Extracts the file key from the old UploadThing URL
-  4. Deletes the old file using `UTApi.deleteFiles()`
-  5. Updates the database with the new URL
+  1. Saves the new URL and details
+  2. If the row belongs to the current contract and its old cover is a different uploaded file,
+     deletes that file using `UTApi.deleteFiles()`, unless another campaign still shows it
 
-**Code Flow:**
-```typescript
-// Extract old image URL from database
-const oldImageUrl = existingCache.imageUrl
-
-// If exists and different from new URL
-if (oldImageUrl && oldImageUrl !== newImageUrl) {
-  const fileKey = extractFileKeyFromUrl(oldImageUrl)
-  await utapi.deleteFiles(fileKey)
-}
-
-// Update database with new URL
-await prisma.campaignCache.update({ imageUrl: newImageUrl })
-```
+A cover can only be an uploaded file if its uploader saved it (see
+[security-implementation.md](security-implementation.md)), so this removes only the host's own file.
 
 ### 2. Campaign Creation Cancellation
 
-When a user uploads an image during campaign creation but doesn't complete the process (navigates away or creation fails), the uploaded image is automatically cleaned up.
+When a user uploads an image during campaign creation and then leaves without creating the campaign,
+the uploaded image is cleaned up.
 
 **Implementation Details:**
-- Location: `/src/app/create-campaign/page.tsx`
-- Uses React `useEffect` cleanup function
-- Triggers when:
-  - Component unmounts (user navigates away)
-  - Campaign creation fails with an uploaded image
-
-**Code Flow:**
-```typescript
-useEffect(() => {
-  return () => {
-    // Cleanup on unmount
-    const imageUrl = uploadedImageUrl || form.getValues('imageUrl')
-    if (imageUrl && imageUrl.includes('utfs.io')) {
-      cleanupOrphanedImage(imageUrl)
-    }
-  }
-}, [uploadedImageUrl])
-
-// Also cleanup on creation failure
-try {
-  await createCampaign(data)
-} catch (e) {
-  if (uploadedImageUrl) {
-    cleanupOrphanedImage(uploadedImageUrl)
-  }
-}
-```
+- Location: `/src/app/(app)/create-campaign/_components/create-campaign.tsx`
+- Uses a React `useEffect` cleanup function, so it runs when the user navigates away
+- Sends the file's URL and its upload token to `POST /api/uploadthing/cleanup`
+- After a failed or rejected transaction the image stays: the form still shows it, and trying again
+  uses it
 
 ### 3. Manual Cleanup API
 
-Added a `DELETE` endpoint for explicit image deletion.
+The campaign's host can remove its cover. Needs the wallet's sign-in session; there is no body.
 
 **API Endpoint:**
 ```
 DELETE /api/campaigns/[campaignId]/image
-Body: { imageUrl: string }
-```
-
-**Usage:**
-```typescript
-await fetch('/api/campaigns/0/image', {
-  method: 'DELETE',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ imageUrl })
-})
 ```
 
 ## Helper Functions
 
 ### extractFileKeyFromUrl()
 
-Extracts the file key from UploadThing URLs for deletion.
-
-```typescript
-function extractFileKeyFromUrl(url: string): string | null {
-  // Example: https://utfs.io/f/abc123.png -> abc123.png
-  const urlObj = new URL(url)
-  if (urlObj.hostname.includes('utfs.io')) {
-    const pathParts = urlObj.pathname.split('/')
-    return pathParts[pathParts.length - 1]
-  }
-  return null
-}
-```
+In `/src/lib/cover-image.ts`. Reads the file key from `https://<app id>.ufs.sh/f/<key>` or
+`https://utfs.io/f/<key>`, and returns null for any other URL.
 
 ## UTApi Integration
 
@@ -134,9 +78,8 @@ await utapi.deleteFiles(['key1.png', 'key2.png'])
 
 All cleanup operations are designed to fail silently to avoid disrupting user experience:
 
-1. **Update scenario**: Logs warning but continues with database update
+1. **Update scenario**: Logs a warning; the new details are already saved
 2. **Unmount cleanup**: Silent failure (console warning only)
-3. **Creation failure**: Silent failure (console warning only)
 
 ```typescript
 try {
@@ -150,7 +93,7 @@ try {
 
 ## Security Considerations
 
-1. **Authorization**: Only campaign hosts can update/delete images
+1. **Authorization**: Only the campaign's host can change its cover, and only the wallet that uploaded a file can have it deleted
 2. **URL Validation**: Only UploadThing URLs are processed
 3. **File Key Extraction**: Validates URL format before extraction
 4. **No Sensitive Data**: Errors don't expose sensitive information
@@ -169,11 +112,11 @@ try {
 - [x] Upload image during campaign creation
 - [x] Navigate away without completing
 - [x] Verify image is deleted from UploadThing
-- [x] Repeat with creation failure scenario
+- [ ] After a rejected transaction, the image is still there and can be used
 
 **Edge Cases:**
 - [x] Update to same image (no deletion)
-- [x] Update to external URL (no deletion)
+- [ ] Update to external URL (the old uploaded file is deleted)
 - [x] Delete non-existent file (silent failure)
 - [x] Invalid UploadThing URL (graceful handling)
 
