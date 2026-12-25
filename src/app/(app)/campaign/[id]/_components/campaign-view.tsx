@@ -26,9 +26,11 @@ export type CampaignViewProps = {
   isHost: boolean
   userTasks: UserTask[]
   taskErrors: Record<string, string>
+  taskNotes?: Record<string, string>
   isJoined: boolean
   onConnect: () => void
   onStartTask: (taskId: string, type: TaskType['type']) => void
+  onCheckAgain: (taskId: string, type: TaskType['type']) => void
   onRecordEnd: () => void
   isRecordingEnd: boolean
   onCopyLink: () => void
@@ -126,10 +128,12 @@ export function CampaignView(p: CampaignViewProps) {
               status={status}
               userTasks={p.userTasks}
               taskErrors={p.taskErrors}
+              taskNotes={p.taskNotes}
               isConnected={p.isConnected}
               isJoined={p.isJoined}
               onConnect={p.onConnect}
               onStart={p.onStartTask}
+              onCheckAgain={p.onCheckAgain}
             />
             {tiered ? <TieredLeaderboard campaign={campaign} /> : <RewardListSection campaign={campaign} status={status} report={report} />}
           </div>

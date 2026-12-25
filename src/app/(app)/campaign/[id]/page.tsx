@@ -20,7 +20,6 @@ import {
   getCampaignParticipantAddresses,
   endCampaign,
   completeTask,
-  submitAttestationFromWallet,
   getUserTaskCompletionStatus,
   mapContractRevertToMessage,
 } from '@/lib/web3-service'
@@ -30,6 +29,7 @@ import { EmptyState, LoadingRegion, Skeleton, ClaimSkeleton, RowsSkeleton } from
 import { PageContainer } from '@/components/app/page-header'
 import { useDocumentTitle } from '@/components/app/document-title'
 import { CampaignView } from './_components/campaign-view'
+import { NotRecordedYetError, useRecordTask } from './_components/record-task'
 import { getCampaignStatus } from '@/lib/campaign-status'
 import { DEPLOYMENT_CHAIN } from '@/lib/deployment-chain'
 import { paymentRequestFromTask } from '@/lib/payment-request'
@@ -91,6 +91,9 @@ export default function CampaignDetailsPage() {
   const [loadFailed, setLoadFailed] = useState(false)
   // The last verification failure per task, in words: the row shows "! Couldn't verify: …".
   const [taskErrors, setTaskErrors] = useState<Record<string, string>>({})
+  // Tasks that passed their check but aren't on-chain yet, with the reason.
+  const [taskNotes, setTaskNotes] = useState<Record<string, string>>({})
+  const checkedWithRef = useRef<Record<string, { postUrl?: string } | undefined>>({})
   const [isRecordingEnd, setIsRecordingEnd] = useState(false)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const fetchInFlightRef = useRef<Promise<void> | null>(null)
@@ -119,6 +122,7 @@ export default function CampaignDetailsPage() {
   const [paymentTaskId, setPaymentTaskId] = useState<string | null>(null)
 
   const campaignId = id as string
+  const { recordAttestation, recordDialog } = useRecordTask(campaignId)
 
   // Handler to open verification dialog
   const handleOpenVerifyDialog = (
@@ -230,44 +234,42 @@ export default function CampaignDetailsPage() {
     }
   }
 
-  // v0.6.0: attested tasks are recorded via an EIP-712 signature, NOT the old
-  // client completeTask (which now reverts TaskManagedBySignature). The backend signs
-  // and, by default, submits. If it couldn't submit, self-submit the returned signature
-  // from the connected wallet (BR-V3 fallback). Shared by /api/verify-task and the payment
-  // dialog (/api/tasks/verify-payment), which return the same attestation shape.
-  const recordAttestation = async (result: {
-    attested?: boolean
-    submitted?: boolean
-    attestation?: PaymentVerifyResult['attestation']
-  }) => {
-    if (!result.attested || result.submitted) return
-    if (!result.attestation?.signature) {
-      throw new Error('Verified, but completion could not be recorded on-chain. Please try again.')
-    }
-    await submitAttestationFromWallet(
-      campaignId,
-      result.attestation.participant,
-      result.attestation.taskIndex,
-      result.attestation.completed,
-      result.attestation.deadline,
-      result.attestation.signature,
-    )
+  // A checked task that isn't on-chain yet is a note on its row, not a failure. False for any
+  // other error.
+  const noteNotRecorded = (taskId: string, error: unknown): boolean => {
+    if (!(error instanceof NotRecordedYetError)) return false
+    setTaskNotes((prev) => ({ ...prev, [taskId]: error.message }))
+    toast({ title: 'Not recorded yet', description: error.message })
+    return true
   }
 
-  // The payment dialog's last step: the server checked the payment and signed the completion.
-  // Throws back into the dialog (which keeps the payment's hash for a re-check) on failure.
-  const handlePaymentVerified = async (taskId: string, result: PaymentVerifyResult) => {
+  // [Check again] on such a row: the server picks up where it was.
+  const handleCheckAgain = (taskId: string, taskType: TaskType['type']) => {
+    if (taskType === 'ONCHAIN_TX') {
+      // The dialog remembers the payment and offers to check it.
+      setPaymentTaskId(taskId)
+      setIsPaymentDialogOpen(true)
+      return
+    }
+    void handleTaskVerification(taskId, taskType, checkedWithRef.current[taskId])
+  }
+
+  // The payment dialog's last step: the server checked the payment. Resolves to whether the task
+  // is recorded; the dialog keeps the payment's hash for a re-check if it isn't.
+  const handlePaymentVerified = async (taskId: string, result: PaymentVerifyResult): Promise<boolean> => {
+    setTaskErrors(({ [taskId]: _, ...rest }) => rest)
+    setTaskNotes(({ [taskId]: _, ...rest }) => rest)
     try {
       await recordAttestation(result)
     } catch (e) {
-      // The self-submit's contract revert, decoded (the dialog shows this message as is).
-      throw new Error(mapContractRevertToMessage(e))
+      if (noteNotRecorded(taskId, e)) return false
+      throw e
     }
-    setTaskErrors(({ [taskId]: _, ...rest }) => rest)
     setUserTasks((prev) => prev.map((t) => (t.taskId === taskId ? { ...t, completed: true } : t)))
     toast({ title: 'Task done', description: 'Payment checked. One step closer to your reward.' })
     if (!isJoined) setIsJoined(true)
     await fetchAllCampaignData(true)
+    return true
   }
 
   // Handler for task verification
@@ -290,6 +292,8 @@ export default function CampaignDetailsPage() {
         task.taskId === taskId ? { ...task, isCompleting: true } : task,
       ),
     )
+    setTaskNotes(({ [taskId]: _, ...rest }) => rest)
+    checkedWithRef.current[taskId] = extra
 
     try {
       // Handle HUMANITY_VERIFICATION task type - check verification status before proceeding
@@ -330,9 +334,11 @@ export default function CampaignDetailsPage() {
       const result = await response.json()
 
       if (!response.ok || !result.success || !result.verified) {
-        throw new Error(result.message || result.error || 'Verification failed.')
+        const message = result.message || result.error || 'Verification failed.'
+        throw result.verified ? new NotRecordedYetError(message) : new Error(message)
       }
 
+      setIsVerifyDialogOpen(false)
       await recordAttestation(result)
 
       toast({
@@ -349,10 +355,8 @@ export default function CampaignDetailsPage() {
 
       return true
     } catch (error: any) {
-      // Covers the verifier's own messages (plain Errors pass through) and the attestation
-      // self-submit's contract reverts (ParticipantLimitReached, SignatureExpired, …), decoded
-      // by custom error rather than matched as text.
-      const description = mapContractRevertToMessage(error)
+      if (noteNotRecorded(taskId, error)) return false
+      const description = mapContractRevertToMessage(error) // the verifier's own messages pass through
       setTaskErrors((prev) => ({ ...prev, [taskId]: description }))
       toast({ variant: 'destructive', title: 'Couldn’t verify that task', description })
       return false
@@ -797,9 +801,11 @@ export default function CampaignDetailsPage() {
         isHost={!!isHostOfCampaign}
         userTasks={userTasks}
         taskErrors={taskErrors}
+        taskNotes={taskNotes}
         isJoined={isJoined}
         onConnect={connectWallet}
         onStartTask={handleOpenVerifyDialog}
+        onCheckAgain={handleCheckAgain}
         onRecordEnd={handleRecordEnd}
         isRecordingEnd={isRecordingEnd}
         onCopyLink={handleCopyLink}
@@ -853,6 +859,8 @@ export default function CampaignDetailsPage() {
           />
         )
       })()}
+
+      {recordDialog}
 
       {/* Humanity Verification Modal - Lazy loaded */}
       <HumanityVerificationModal

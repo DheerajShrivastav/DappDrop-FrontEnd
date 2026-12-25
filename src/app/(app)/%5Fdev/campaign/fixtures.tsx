@@ -17,8 +17,10 @@ import { CampaignView } from '../../campaign/[id]/_components/campaign-view'
 import { RewardPanel, reviewReason, type RewardViewState } from '../../campaign/[id]/_components/reward-panel'
 import { deadlineLine } from '../../campaign/[id]/_components/claim-section'
 import { PaymentTaskDialog } from '../../campaign/[id]/_components/payment-task-dialog'
+import { RecordTaskDialog } from '../../campaign/[id]/_components/record-task'
 import { TaskVerificationForm } from '@/components/task-verification-form'
 import { CampaignAnalytics } from '@/components/campaign-analytics'
+import { notRecordedMessage } from '@/lib/attestation-rules'
 import { DEPLOYMENT_CHAIN } from '@/lib/deployment-chain'
 import { paymentRequestFromTask } from '@/lib/payment-request'
 
@@ -215,6 +217,9 @@ type Fixture = {
   joined?: boolean
   userTasks?: UserTask[]
   taskErrors?: Record<string, string>
+  taskNotes?: Record<string, string>
+  /** Open the "Record this task from your wallet?" question with this message. */
+  recordQuestion?: string
   api?: Api
   claim?: (c: Campaign) => ReactNode
   /** Open the payment dialog for the campaign's ONCHAIN_TX task (its [Pay] button reopens it). */
@@ -267,6 +272,23 @@ const FIXTURES: Record<string, Fixture> = {
     joined: true,
     userTasks: done(['t1', 't3'], { t2: { isCompleting: true } }),
     taskErrors: { t4: 'this wallet isn’t verified as human yet.' },
+  },
+  'p-recording': {
+    label: 'Participant · open · task checked, still being recorded',
+    campaign: campaign({ ...OPEN, settlement: merkle() }),
+    connected: true,
+    joined: true,
+    userTasks: done(['t1']),
+    taskNotes: { t3: notRecordedMessage(null) },
+  },
+  'p-record-from-wallet': {
+    label: 'Participant · open · DappDrop can’t pay to record a task',
+    campaign: campaign({ ...OPEN, settlement: merkle() }),
+    connected: true,
+    joined: true,
+    userTasks: done(['t1']),
+    taskNotes: { t3: 'Your task is checked, but not recorded yet.' },
+    recordQuestion: notRecordedMessage('limit-total'),
   },
   'p-pay': {
     label: 'Participant · open · payment task dialog',
@@ -461,6 +483,7 @@ export function CampaignFixtures() {
   const [key, setKey] = useState<string | null>(null)
   const [payOpen, setPayOpen] = useState(false)
   const [verifyId, setVerifyId] = useState<string | null>(null)
+  const [question, setQuestion] = useState<string | null>(null)
   useEffect(() => {
     installExampleApi()
     const k = new URLSearchParams(window.location.search).get('state') ?? 'p-claimable'
@@ -469,6 +492,7 @@ export function CampaignFixtures() {
     setKey(FIXTURES[k] ? k : 'p-claimable')
     setPayOpen(!!f.payDialog)
     setVerifyId(f.verifyTask ?? null)
+    setQuestion(f.recordQuestion ?? null)
   }, [])
   useEffect(() => {
     // "More numbers" is a closed <details>; open it so the analytics table is on screen (and gated).
@@ -511,9 +535,11 @@ export function CampaignFixtures() {
         isHost={!!f.host}
         userTasks={userTasks}
         taskErrors={f.taskErrors ?? {}}
+        taskNotes={f.taskNotes}
         isJoined={!!f.joined}
         onConnect={() => {}}
         onStartTask={(taskId, type) => (type === 'ONCHAIN_TX' ? setPayOpen(true) : setVerifyId(taskId))}
+        onCheckAgain={() => {}}
         onRecordEnd={() => {}}
         isRecordingEnd={false}
         onCopyLink={() => {}}
@@ -547,9 +573,10 @@ export function CampaignFixtures() {
           taskDescription={f.campaign.tasks[payIndex].description}
           request={payRequest}
           address={ME}
-          onVerified={async () => {}}
+          onVerified={async () => true}
         />
       )}
+      <RecordTaskDialog message={question} onAnswer={() => setQuestion(null)} />
     </>
   )
 }

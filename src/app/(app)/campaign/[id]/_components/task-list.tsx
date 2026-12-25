@@ -16,7 +16,8 @@ import { plural } from '@/components/app/format'
 /**
  * "Your tasks" (§1.8 / §2.2): numbered hairline rows: 01 · what to do · how it's checked · the
  * state on the right. States: To do [Start] · Checking… · ✓ Done (self-reported tasks keep their
- * dashed chip) · ! Couldn't verify: <reason> [Try again].
+ * dashed chip) · ! Couldn't verify: <reason> [Try again] · checked but not recorded yet: <reason>
+ * [Check again].
  *
  * Fixes from the audit (§2.2 "bug fixes the build must include"):
  * - task actions for ANY connected wallet, not only `role === 'participant'` (a wallet with the
@@ -33,20 +34,25 @@ export function TaskList({
   status,
   userTasks,
   taskErrors,
+  taskNotes = {},
   isConnected,
   isJoined,
   onConnect,
   onStart,
+  onCheckAgain,
 }: {
   campaign: Campaign
   status: CampaignStatusInfo
   userTasks: UserTask[]
   /** The last verification failure per task id, in plain words. */
   taskErrors: Record<string, string>
+  /** Tasks that passed their check but aren't on-chain yet, with the reason in plain words. */
+  taskNotes?: Record<string, string>
   isConnected: boolean
   isJoined: boolean
   onConnect: () => void
   onStart: (taskId: string, type: TaskType['type']) => void
+  onCheckAgain: (taskId: string, type: TaskType['type']) => void
 }) {
   const tasks = campaign.tasks
   const done = tasks.filter((t) => userTasks.find((u) => u.taskId === t.id)?.completed).length
@@ -95,10 +101,11 @@ export function TaskList({
             const u = userTasks.find((x) => x.taskId === task.id)
             const method = TASK_VERIFICATION_METHOD[task.type]
             const err = taskErrors[task.id]
+            const note = isConnected ? taskNotes[task.id] : undefined
             const payment = paymentRequestFromTask(task, DEPLOYMENT_CHAIN.id)
             const join = !u?.completed && accepting && !full ? taskJoinLink(task) : null
             return (
-              <li key={task.id} className="cp-row" data-task-state={u?.completed ? 'done' : u?.isCompleting ? 'checking' : err ? 'failed' : 'todo'}>
+              <li key={task.id} className="cp-row" data-task-state={u?.completed ? 'done' : u?.isCompleting ? 'checking' : note ? 'waiting' : err ? 'failed' : 'todo'}>
                 <span className="cp-n" aria-hidden="true">
                   {n}
                 </span>
@@ -126,6 +133,14 @@ export function TaskList({
                   ) : u?.isCompleting ? (
                     <span className="inline-flex items-center gap-2 font-mono text-[0.8125rem] text-ink-2" role="status">
                       <Spinner /> Checking…
+                    </span>
+                  ) : note ? (
+                    // Also after the end: a task that was checked in time can still be recorded.
+                    <span className="grid justify-items-end gap-2 max-sm:justify-items-start">
+                      <span className="text-small text-ink-2">{note}</span>
+                      <Button size="sm" variant="secondary" onClick={() => onCheckAgain(task.id, task.type)} aria-label={`Check again: ${task.description}`}>
+                        Check again
+                      </Button>
                     </span>
                   ) : err && canAct ? (
                     <span className="grid justify-items-end gap-2 max-sm:justify-items-start">
