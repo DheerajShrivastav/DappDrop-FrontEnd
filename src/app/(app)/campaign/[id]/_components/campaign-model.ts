@@ -15,6 +15,8 @@ import {
   type CampaignStatusInfo,
   type CampaignStatusInput,
 } from '@/lib/campaign-status'
+import { cancelOutcome, rewardLock, type CancelOutcome } from '@/lib/reward-lock'
+import type { Leftovers } from '@/lib/take-back'
 import type { SettlementMode } from '@/lib/types'
 
 export type StopState = 'past' | 'now' | 'later'
@@ -41,18 +43,20 @@ export function listDueBy(campaign: Pick<CampaignStatusInput, 'endDate'>): Date 
 /**
  * The ribbon's stops for a campaign in `status`. List campaigns (Merkle ERC20, NFT, or a mode not
  * committed yet) have six stops; ranked / by-points campaigns skip the list and its 24 hours.
- * Exactly one stop is `now`, except for a cancelled campaign, which gets its own two stops.
+ * A campaign with nothing locked only opens, ends and closes. Exactly one stop is `now`; a
+ * cancelled campaign gets its own two stops.
  */
 export function ribbonStops(campaign: CampaignStatusInput, status: Pick<CampaignStatusInfo, 'state' | 'label' | 'sweepEligibleAt'>): RibbonStop[] {
   const start = new Date(campaign.startDate)
   const end = new Date(campaign.endDate)
   const tiered = isTieredMode(campaign.settlement?.mode)
+  const nothingLocked = rewardLock(campaign.settlement) === 'none'
   const s = status.state
 
   if (s === 'cancelled') {
     return [
       { key: 'created', label: 'Created', state: 'past' },
-      { key: 'cancelled', label: 'Cancelled · refunded', state: 'now' },
+      { key: 'cancelled', label: status.label, state: 'now' },
     ]
   }
 
@@ -70,7 +74,8 @@ export function ribbonStops(campaign: CampaignStatusInput, status: Pick<Campaign
     closed_no_claimants: 4,
     swept: 5,
   }
-  const current = NOW[s]
+  // With nothing locked, everything after the end is one stop: the close.
+  const current = nothingLocked && NOW[s] > 1 ? 4 : NOW[s]
   const at = (i: number): StopState => (i < current ? 'past' : i === current ? 'now' : 'later')
 
   const opened =
@@ -80,7 +85,9 @@ export function ribbonStops(campaign: CampaignStatusInput, status: Pick<Campaign
   const list =
     s === 'ended_finalizing' ? 'Reward list next' : s === 'overdue_fallback' ? 'Reward list overdue' : 'List public · 24 h'
   const close =
-    s === 'closed_claimable' ? status.label : s === 'closed_no_claimants' ? 'Closed · nobody to pay' : 'Host closes · 30 days to claim'
+    nothingLocked
+      ? s === 'closed_no_claimants' ? 'Closed' : 'Host closes'
+      : s === 'closed_claimable' ? status.label : s === 'closed_no_claimants' ? 'Closed · nobody to pay' : 'Host closes · 30 days to claim'
   const reclaim = s === 'swept' ? 'Host took back what was left' : 'Host takes back what’s left'
 
   const stops: RibbonStop[] = [
@@ -91,6 +98,7 @@ export function ribbonStops(campaign: CampaignStatusInput, status: Pick<Campaign
     { key: 'close', label: close, state: at(4) },
     { key: 'reclaim', label: reclaim, state: at(5) },
   ]
+  if (nothingLocked) return stops.filter((x) => x.key === 'opened' || x.key === 'ended' || x.key === 'close')
   return tiered ? stops.filter((x) => x.key !== 'list') : stops
 }
 
@@ -112,15 +120,42 @@ export type HostPlan = {
 /** Why Close is disabled while a list is owed (app-design §3.1); next to the button and in the close dialog. */
 export const CLOSE_GUARD_REASON = 'Publish the reward list first: closing without one would leave nobody able to claim.'
 
+const CANCELLED_NEEDS: Record<CancelOutcome, string> = {
+  tokens_refunded: 'This campaign was cancelled and the reward went back to you.',
+  nfts_to_take_back: 'This campaign was cancelled. Its NFTs don’t come back by themselves: take them back below.',
+  nothing_locked: 'This campaign was cancelled. No reward was locked.',
+  unknown: 'This campaign was cancelled.',
+}
+
+/** What the cancel gives back, before the host confirms it. */
+export const CANCEL_OFFER: Record<CancelOutcome, string> = {
+  tokens_refunded: 'The reward comes back to you in the same transaction.',
+  nfts_to_take_back: 'Your NFTs stay in the contract until you take them back; you can do that straight away.',
+  nothing_locked: 'No reward is locked, so nothing comes back.',
+  unknown: 'Tokens come back to you in the same transaction. NFTs stay in the contract until you take them back.',
+}
+
+/** What the cancel did, once it went through. */
+export const CANCEL_DONE: Record<CancelOutcome, string> = {
+  tokens_refunded: 'The reward went back to your wallet.',
+  nfts_to_take_back: 'Your NFTs are still in the contract. You can take them back now.',
+  nothing_locked: 'No reward was locked.',
+  unknown: 'If you locked NFTs, you can take them back now.',
+}
+
 /**
  * The host's next steps. `participants` is the on-chain count. The `close` step is guarded
  * (`closeBlocked`) while a campaign with participants still owes a published list: closing then
  * would leave nobody able to claim (OUT-C03), and the contract rejects it with
  * SettlementNotPublished (contracts PR #26).
+ *
+ * `left`: what the chain still holds for a closed or cancelled campaign (take-back.ts). With
+ * nothing ever locked, the plan is only: created, opened, ended, closed.
  */
 export function hostPlan(
   campaign: CampaignStatusInput,
   status: Pick<CampaignStatusInfo, 'state' | 'claimsOpenAt' | 'sweepEligibleAt'>,
+  { left = 'unknown', now = new Date() }: { left?: Leftovers; now?: Date } = {},
 ): HostPlan & { closeBlocked: boolean } {
   const s = status.state
   const tiered = isTieredMode(campaign.settlement?.mode)
@@ -130,10 +165,16 @@ export function hostPlan(
   const settlement = campaign.settlement
   const publishedAt = settlement?.mode === 'NFT' ? settlement?.nftRootPublishedAt : settlement?.erc20RootPublishedAt
   const joined = campaign.participants
+  const lock = rewardLock(settlement)
+  const nothingLocked = lock === 'none'
+  const closed = s === 'closed_claimable' || s === 'closed_no_claimants'
+  const takeBackOpen = Boolean(status.sweepEligibleAt && now.getTime() >= status.sweepEligibleAt.getTime())
 
-  const order: HostStepKey[] = tiered
-    ? ['created', 'opened', 'ended', 'close', 'reclaim']
-    : ['created', 'opened', 'ended', 'list', 'review', 'close', 'reclaim']
+  const order: HostStepKey[] = nothingLocked
+    ? ['created', 'opened', 'ended', 'close']
+    : tiered
+      ? ['created', 'opened', 'ended', 'close', 'reclaim']
+      : ['created', 'opened', 'ended', 'list', 'review', 'close', 'reclaim']
 
   const CURRENT: Record<Exclude<CampaignStatusInfo['state'], 'cancelled'>, HostStepKey | null> = {
     draft: 'opened',
@@ -148,7 +189,9 @@ export function hostPlan(
     closed_no_claimants: 'reclaim',
     swept: null,
   }
-  const currentKey = s === 'cancelled' ? null : CURRENT[s]
+  let currentKey = s === 'cancelled' ? null : CURRENT[s]
+  if (closed && (nothingLocked || left === 'none')) currentKey = null
+  else if (nothingLocked && currentKey && !order.includes(currentKey)) currentKey = 'close'
   const currentPos = currentKey ? order.indexOf(currentKey) : order.length
   const stateOf = (k: HostStepKey): StopState => {
     const i = order.indexOf(k)
@@ -157,10 +200,20 @@ export function hostPlan(
 
   const people = joined === 1 ? '1 wallet joined.' : `${joined.toLocaleString('en-US')} wallets joined.`
   const detail: Record<HostStepKey, string> = {
-    created: s === 'draft' ? 'The campaign and its reward are set up as a draft.' : 'The reward is held in escrow by the contract.',
+    created: nothingLocked
+      ? 'No reward is locked in this campaign.'
+      : lock === 'unknown'
+        ? 'We couldn’t check what’s locked for this campaign. Refresh the page to try again.'
+        : s === 'draft'
+          ? 'The campaign and its reward are set up as a draft.'
+          : s === 'swept' || left === 'none'
+            ? 'The reward was held in escrow by the contract.'
+            : 'The reward is held in escrow by the contract.',
     opened:
       s === 'draft'
-        ? 'Participants can join once you open it. You can’t move the end time later.'
+        ? nothingLocked
+          ? 'It can’t be opened without a reward. Start a new campaign and lock the reward when you create it.'
+          : 'Participants can join once you open it. You can’t move the end time later.'
         : s === 'upcoming'
           ? `Opens ${shortDateTime(start)}. Participants can join from then.`
           : people,
@@ -180,19 +233,26 @@ export function hostPlan(
       s === 'allocations_published' && status.claimsOpenAt
         ? `The list is public. Claims open ${shortDateTime(status.claimsOpenAt)}. Your community can report a concern; you can publish a corrected list, and the 24 hours restart.`
         : 'Your community can check the list and report a concern. You can publish a corrected list; the 24 hours restart.',
-    close:
-      s === 'closed_claimable' || s === 'closed_no_claimants' || s === 'swept'
+    close: nothingLocked
+      ? closed
+        ? 'Closed.'
+        : 'There’s nothing to claim or take back. Closing can’t be undone.'
+      : closed || s === 'swept'
         ? 'Closed. The list is frozen.'
         : 'Closing freezes the list. Participants then have 30 days to claim.',
     reclaim:
       s === 'swept'
         ? 'The 30 days are over and the unclaimed reward went back to you.'
-        : status.sweepEligibleAt
-          ? `From ${shortDate(status.sweepEligibleAt)} you can take back what’s unclaimed.`
-          : '30 days after you close, take back any unclaimed rewards.',
+        : closed && left === 'none'
+          ? 'Nothing is left in the contract for this campaign.'
+          : takeBackOpen
+            ? 'The 30 days are over. You can take back what wasn’t claimed.'
+            : status.sweepEligibleAt
+              ? `From ${shortDate(status.sweepEligibleAt)} you can take back what’s unclaimed.`
+              : '30 days after you close, take back any unclaimed rewards.',
   }
   const title: Record<HostStepKey, string> = {
-    created: s === 'draft' ? 'Created' : 'Created and funded',
+    created: s === 'draft' || lock !== 'locked' ? 'Created' : 'Created and funded',
     opened: s === 'draft' ? 'Open the campaign' : 'Opened to participants',
     ended: s === 'open' || s === 'upcoming' ? 'Runs until the end time' : s === 'ended_unrecorded' ? 'Record the end' : 'Ended on schedule',
     list: 'Publish the reward list',
@@ -226,14 +286,31 @@ export function hostPlan(
       ? `The list is in its 24-hour review. Claims open ${shortDateTime(status.claimsOpenAt)}.`
       : 'The list is in its 24-hour review.',
     claims_open: 'When you’re ready, close the campaign. Participants then have 30 days to claim.',
-    closed_claimable: status.sweepEligibleAt
-      ? `Nothing needs you. From ${shortDate(status.sweepEligibleAt)} you can take back what’s unclaimed.`
-      : 'Nothing needs you while participants claim.',
-    closed_no_claimants: status.sweepEligibleAt
-      ? `Nobody can claim. From ${shortDate(status.sweepEligibleAt)} you can take back the reward.`
-      : 'Nobody can claim. You can take back the reward once the 30 days are over.',
+    closed_claimable: takeBackOpen
+      ? 'One thing needs you: take back what wasn’t claimed.'
+      : status.sweepEligibleAt
+        ? `Nothing needs you. From ${shortDate(status.sweepEligibleAt)} you can take back what’s unclaimed.`
+        : 'Nothing needs you while participants claim.',
+    closed_no_claimants: takeBackOpen
+      ? 'Nobody could claim. One thing needs you: take back the reward.'
+      : status.sweepEligibleAt
+        ? `Nobody can claim. From ${shortDate(status.sweepEligibleAt)} you can take back the reward.`
+        : 'Nobody can claim. You can take back the reward once the 30 days are over.',
     swept: 'This campaign is complete.',
-    cancelled: 'This campaign was cancelled and the reward went back to you.',
+    cancelled: CANCELLED_NEEDS[cancelOutcome(settlement)],
+  }
+  if (nothingLocked && s !== 'cancelled') {
+    needsYou.draft = 'No reward is locked, so this campaign can’t be opened.'
+    needsYou.upcoming = needsYou.open = `No reward is locked for this campaign. It ends on ${shortDate(end)}.`
+    needsYou.ended_unrecorded = 'No reward is locked. Record the end, then you can close the campaign.'
+    needsYou.ended_finalizing = 'No reward is locked, so there’s nothing to pay out. You can close the campaign.'
+    needsYou.closed_no_claimants = 'This campaign is closed. No reward was locked.'
+  } else if (left === 'none') {
+    if (closed) needsYou[s] = 'This campaign is complete. Nothing is left in the contract.'
+    if (s === 'cancelled' && cancelOutcome(settlement) === 'nfts_to_take_back')
+      needsYou.cancelled = 'This campaign was cancelled and its NFTs went back to you.'
+  } else if (left === 'some' && s === 'cancelled') {
+    needsYou.cancelled = 'This campaign was cancelled. Its NFTs are still in the contract: take them back below.'
   }
 
   // The contract's own guard (contracts PR #26): closeCampaign reverts SettlementNotPublished

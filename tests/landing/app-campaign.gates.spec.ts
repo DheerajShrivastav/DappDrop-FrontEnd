@@ -167,6 +167,20 @@ const STATES = [
   'h-close',
   'h-closed',
   'h-swept',
+  'p-no-reward',
+  'p-no-reward-ended',
+  'h-draft-no-reward',
+  'h-open-no-reward',
+  'h-ended-no-reward',
+  'h-unknown-reward',
+  'h-take-back-wait',
+  'h-take-back',
+  'h-take-back-none',
+  'h-take-back-error',
+  'h-cancelled',
+  'h-cancelled-nft',
+  'h-cancelled-nft-done',
+  'p-cancelled-nft',
 ]
 const ALL_WIDTHS = new Set(['p-open-tasks', 'p-pay', 'p-discord-connect', 'p-post', 'p-claimable', 'p-claim-fallback', 'h-publish', 'h-review'])
 

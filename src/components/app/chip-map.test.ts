@@ -30,7 +30,8 @@ test('chip words come from the status model, so the chip and the page never disa
   const now = new Date('2026-10-16T12:00:00Z')
   const info = getCampaignStatus({ status: 'Open', startDate: new Date('2026-09-10'), endDate: new Date('2026-09-20'), participants: 3 }, now)
   assert.deepEqual(statusChip(info), { variant: 'ended', mark: '◷', label: info.label })
-  assert.equal(statusChip({ state: 'cancelled', label: 'Cancelled' }).label, 'Cancelled · refunded')
+  // The model decides whether a cancel was refunded; the chip repeats its words.
+  assert.equal(statusChip({ state: 'cancelled', label: 'Cancelled' }).label, 'Cancelled')
   assert.equal(statusChip({ state: 'draft', label: 'Draft' }, { hostFundedDraft: true }).label, 'Draft · funded')
 })
 

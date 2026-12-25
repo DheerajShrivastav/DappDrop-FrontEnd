@@ -104,6 +104,7 @@ test('the reward row never invents a reward', () => {
   assert.deepEqual(rewardFact(c('1', { reward: { type: 'ERC20', tokenAddress: '', name: '1,000 EXAMPLE' } })), { label: 'Reward pool', value: '1,000 EXAMPLE' })
   assert.deepEqual(rewardFact(c('2')), { label: 'Reward pool', value: 'Not available' })
   assert.deepEqual(rewardFact(c('3', { settlement: { mode: 'UNSET' } })), { label: 'Reward pool', value: 'Not set yet' })
+  assert.deepEqual(rewardFact(c('4', { reward: { type: 'ERC20', tokenAddress: '', name: '500 EXAMPLE' }, settlement: { mode: 'UNSET', erc20EscrowedNet: '0' } })), { label: 'Reward', value: 'No reward locked' })
   assert.equal(rewardFact(c('4', { settlement: { mode: 'NFT' } })).label, 'Reward')
 })
 

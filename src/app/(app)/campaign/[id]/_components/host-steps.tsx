@@ -1,8 +1,11 @@
 'use client'
 
 import { useEffect, useState, type ReactNode } from 'react'
+import Link from 'next/link'
 import type { Campaign } from '@/lib/types'
 import type { CampaignStatusInfo } from '@/lib/campaign-status'
+import { cancelOutcome, rewardLock } from '@/lib/reward-lock'
+import { leftovers } from '@/lib/take-back'
 import { hasEndTimePassed, EXPIRED_OPEN_WARNING } from '@/lib/campaign-timing'
 import { claims } from '@/config/claims'
 import { cancelCampaignOnChain, getCloseOptions, mapContractRevertToMessage, openCampaign } from '@/lib/web3-service'
@@ -12,7 +15,8 @@ import { Button } from '@/components/app/button'
 import { ConfirmDialog } from '@/components/app/confirm-dialog'
 import { Panel } from '@/components/app/panel'
 import { SectionHeader } from '@/components/app/page-header'
-import { CLOSE_GUARD_REASON, hostPlan, isTieredMode, type HostStep } from './campaign-model'
+import { CANCEL_DONE, CANCEL_OFFER, CLOSE_GUARD_REASON, isTieredMode, type HostPlan, type HostStep } from './campaign-model'
+import { TakeBackPanel, factsOf, type TakeBack } from './take-back'
 import { MerkleSettlementPanel } from './merkle-settlement-panel'
 import { NFTSettlementPanel } from './nft-settlement-panel'
 import { CloseCampaignAction, ReportsList, useHostReports } from './dispute-reports-panel'
@@ -31,7 +35,7 @@ export function HostBar({ needsYou }: { needsYou: string }) {
 
 function StepRow({ step, n, action, body }: { step: HostStep; n: number; action?: ReactNode; body?: ReactNode }) {
   return (
-    <li className={cn('cp-row cp-step', `is-${step.state}`)} aria-current={step.state === 'now' ? 'step' : undefined} data-step={step.key}>
+    <li id={step.key === 'reclaim' ? 'take-back' : undefined} className={cn('cp-row cp-step', `is-${step.state}`)} aria-current={step.state === 'now' ? 'step' : undefined} data-step={step.key}>
       <span className="cp-n" aria-hidden="true">
         {String(n).padStart(2, '0')}
       </span>
@@ -73,6 +77,25 @@ function Fold({ summary, children }: { summary: string; children: ReactNode }) {
   )
 }
 
+/** After a cancel: only say a reward went back once it did (NFTs wait for the host). */
+function cancelledLine(campaign: Campaign, takeBack: TakeBack): string {
+  const left = leftovers(factsOf(takeBack.load))
+  switch (cancelOutcome(campaign.settlement)) {
+    case 'tokens_refunded':
+      return 'Nothing left to do: the campaign was cancelled and its reward went back to you.'
+    case 'nothing_locked':
+      return 'Nothing left to do: the campaign was cancelled. No reward was locked.'
+    case 'nfts_to_take_back':
+      return left === 'none'
+        ? 'Nothing left to do: the campaign was cancelled and its NFTs went back to you.'
+        : left === 'some'
+          ? 'The campaign was cancelled. Its NFTs are still in the contract until you take them back.'
+          : 'The campaign was cancelled. Cancelling doesn’t return NFTs by itself.'
+    default:
+      return 'The campaign was cancelled.'
+  }
+}
+
 /**
  * "Your next steps" (§2.3): the host's 7-step checklist (5 for ranked / by points) wrapping the
  * existing host panels: open · record the end · propose → check → publish the list · the 24-hour
@@ -82,6 +105,9 @@ function Fold({ summary, children }: { summary: string; children: ReactNode }) {
 export function HostSteps({
   campaign,
   status,
+  plan,
+  takeBack,
+  now,
   onRecordEnd,
   isRecordingEnd,
   onStatusChange,
@@ -89,6 +115,9 @@ export function HostSteps({
 }: {
   campaign: Campaign
   status: CampaignStatusInfo
+  plan: HostPlan & { closeBlocked: boolean }
+  takeBack: TakeBack
+  now: Date
   onRecordEnd: () => void
   isRecordingEnd: boolean
   onStatusChange: () => void
@@ -96,8 +125,8 @@ export function HostSteps({
   moreNumbers?: ReactNode
 }) {
   const { toast } = useToast()
-  const plan = hostPlan(campaign, status)
   const tiered = isTieredMode(campaign.settlement?.mode)
+  const nothingLocked = rewardLock(campaign.settlement) === 'none'
   const ended = campaign.status === 'Ended'
   const listPublished = ['allocations_published', 'claims_open', 'closed_claimable', 'swept'].includes(status.state)
   const reports = useHostReports(campaign.id, !tiered && ended)
@@ -143,8 +172,7 @@ export function HostSteps({
   const handleCancel = async () => {
     try {
       const txHash = await cancelCampaignOnChain(campaign.id)
-      const nft = campaign.settlement?.mode === 'NFT' || campaign.reward.type === 'ERC721'
-      toast({ title: 'Campaign cancelled', description: nft ? `Your NFTs can be withdrawn now. Tx: ${txHash}` : `The reward went back to your wallet. Tx: ${txHash}` })
+      toast({ title: 'Campaign cancelled', description: `${CANCEL_DONE[cancelOutcome(campaign.settlement)]} Tx: ${txHash}` })
       onStatusChange()
     } catch (e) {
       toast({ variant: 'destructive', title: 'The campaign wasn’t cancelled', description: mapContractRevertToMessage(e) })
@@ -155,7 +183,10 @@ export function HostSteps({
     return (
       <section aria-labelledby="cp-steps">
         <SectionHeader id="cp-steps" title="Your next steps" />
-        <p className="border-b border-rule py-5 text-small text-ink-2">Nothing left to do: the campaign was cancelled and its reward went back to you.</p>
+        <div id="take-back" className="grid gap-4 border-b border-rule py-5">
+          <p className="text-small text-ink-2">{cancelledLine(campaign, takeBack)}</p>
+          {takeBack.load !== null && <TakeBackPanel takeBack={takeBack} now={now} />}
+        </div>
       </section>
     )
   }
@@ -170,6 +201,16 @@ export function HostSteps({
     switch (step.key) {
       case 'opened':
         if (step.state !== 'now') return {}
+        if (nothingLocked)
+          return {
+            action: (
+              <Button asChild size="sm" variant="secondary">
+                <Link href="/create-campaign" prefetch={false}>
+                  Start a new campaign
+                </Link>
+              </Button>
+            ),
+          }
         return {
           action: (
             <Button size="sm" onClick={() => setOpenConfirm(true)} loading={opening}>
@@ -190,7 +231,7 @@ export function HostSteps({
           return {
             body: (
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                <p className="text-small text-ink-2">Nobody has joined yet. You can cancel for an immediate refund.</p>
+                <p className="text-small text-ink-2">Nobody has joined yet, so you can still cancel.</p>
                 <ConfirmDialog
                   trigger={
                     <Button size="sm" variant="secondary">
@@ -198,7 +239,7 @@ export function HostSteps({
                     </Button>
                   }
                   title="Cancel this campaign?"
-                  body="Nobody has joined, so the reward comes back to you now. You can’t undo this or reopen the campaign."
+                  body={`${CANCEL_OFFER[cancelOutcome(campaign.settlement)]} You can’t undo this or reopen the campaign.`}
                   confirmLabel="Cancel campaign"
                   cancelLabel="Not now"
                   destructive
@@ -236,6 +277,10 @@ export function HostSteps({
             />
           ),
         }
+      case 'reclaim':
+        // Nothing to show when it's all claimed (the step says so) or before the close.
+        if (!takeBack.outcome && (takeBack.load === null || leftovers(factsOf(takeBack.load)) === 'none')) return {}
+        return { body: <TakeBackPanel takeBack={takeBack} now={now} /> }
       default:
         return {}
     }

@@ -18,9 +18,12 @@ import NFTSettlementModule from './abi/NFTSettlementModule.json'
 
 /**
  * Errors the app can meet that aren't in the vendored ABIs: the FeeModule's own (only on its
- * admin calls) and OpenZeppelin v5 token errors, which SafeERC20 bubbles up from a reward token.
+ * admin calls), OpenZeppelin v5 token errors, which SafeERC20 bubbles up from a reward token, and
+ * the two reward checks of the contracts after v0.7.0.
  */
 const EXTRA_ERRORS = [
+  'error Web3Campaigns__CampaignHasNoReward()',
+  'error Web3Campaigns__RewardAlreadyFunded()',
   'error FeeModule__FeeTooHigh()',
   'error FeeModule__NotAdmin()',
   'error FeeModule__ZeroAddress()',
@@ -281,7 +284,13 @@ const MESSAGES: Record<string, Entry> = {
     title: 'The campaign is over',
     message: 'This campaign is closed or cancelled, so it can no longer be funded.',
   },
-  Web3Campaigns__CampaignNotYetEnded: { title: 'Not ended yet', message: 'This works once the campaign has ended.' },
+  Web3Campaigns__CampaignNotYetEnded: {
+    title: 'Not ended yet',
+    message: ({ method }) =>
+      method?.startsWith('withdrawUnclaimed')
+        ? 'You can take back what’s left 30 days after you close the campaign.'
+        : 'This works once the campaign has ended.',
+  },
   Web3Campaigns__CampaignStartTimeNotYetStarted: {
     // Misnamed on-chain: the start time was at or before the block the transaction landed in.
     title: 'The start time has passed',
@@ -361,6 +370,14 @@ const MESSAGES: Record<string, Entry> = {
   },
   Web3Campaigns__ArrayLengthMismatch: { title: 'Check the lists', message: 'Token IDs and amounts must have the same number of entries.' },
   Web3Campaigns__BatchTooLarge: { title: 'Too many at once', message: 'Too many items in one transaction. Try a smaller batch.' },
+  Web3Campaigns__CampaignHasNoReward: {
+    title: 'No reward locked',
+    message: 'Lock a reward in this campaign before you open it.',
+  },
+  Web3Campaigns__RewardAlreadyFunded: {
+    title: 'The reward is already locked',
+    message: 'This campaign already holds its reward, so the reward token can’t be changed.',
+  },
   Web3Campaigns__ERC20RewardNotConfigured: { title: 'No token reward', message: 'This campaign has no token reward set up yet.' },
   Web3Campaigns__SettlementModeAlreadySet: {
     title: 'Payout already chosen',
@@ -384,7 +401,10 @@ const MESSAGES: Record<string, Entry> = {
   Web3Campaigns__AlreadyClaimedSettlement: { title: 'Already claimed', message: 'This wallet has already claimed its reward for this campaign.' },
   Web3Campaigns__AlreadySwept: {
     title: 'Claiming has ended',
-    message: 'The claim period is over and the host took back what was left.',
+    message: ({ method }) =>
+      method === 'withdrawUnclaimedERC20'
+        ? 'You already took back what was left.'
+        : 'The claim period is over and the host took back what was left.',
   },
   Web3Campaigns__InsufficientEscrow: {
     title: 'Not enough in escrow',
