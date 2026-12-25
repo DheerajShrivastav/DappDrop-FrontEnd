@@ -111,7 +111,7 @@ function CallbackContent() {
         <PageHeader eyebrow="Humanity check" title="Verifying" />
         <ErrorState
           className="mt-10"
-          title="The humanity check didn’t go through."
+          title={needsWalletSignIn ? 'One more step: sign in with your wallet.' : 'The humanity check didn’t go through.'}
           reason={error}
           action={
             <div className="flex flex-wrap gap-3">

@@ -260,7 +260,7 @@ export function HumanityVerificationModal({
                 </p>
               )}
 
-              {address && (
+              {address && !verificationError && (
                 <p className="text-xs text-muted-foreground text-center">
                   You can verify one wallet. This check will be tied to {shortAddress(address)}.
                 </p>
@@ -271,7 +271,7 @@ export function HumanityVerificationModal({
                 <div role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 p-3">
                   <p className="text-xs text-destructive">{verificationError}</p>
                   {isAlreadyAuthenticated && !needsWalletSignIn && !isVerifying && (
-                    <Button variant="link" size="sm" className="min-h-11 px-0 text-xs" onClick={switchHumanityAccount}>
+                    <Button variant="link" size="sm" className="min-h-11 px-0 text-xs underline" onClick={switchHumanityAccount}>
                       Use a different Humanity account
                     </Button>
                   )}
