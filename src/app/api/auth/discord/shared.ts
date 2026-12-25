@@ -2,13 +2,6 @@ import { NextResponse } from 'next/server'
 
 export const DISCORD_OAUTH_STATE_COOKIE = 'discord_oauth_state'
 
-/** Unchanged: NEXTAUTH_URL drives it, so it must match the Discord app's allowed redirect. */
-export function discordRedirectUri(): string {
-  return process.env.NEXTAUTH_URL
-    ? `${process.env.NEXTAUTH_URL}/api/auth/discord/callback`
-    : 'http://localhost:3000/api/auth/discord/callback'
-}
-
 const escapeHtml = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;')
 

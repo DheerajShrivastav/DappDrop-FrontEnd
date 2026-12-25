@@ -2,6 +2,7 @@
 
 import { useMemo, type ReactNode } from 'react'
 import Link from 'next/link'
+import { appFlags } from '@/config/app'
 import type { Campaign } from '@/lib/types'
 // Direct module imports, not the '@/components/app' barrel: the barrel pulls every primitive
 // (ScheduleField's calendar, ClaimActions…) into the route's first load.
@@ -210,7 +211,7 @@ function HostDashboard({ rows, overview }: { rows: HostRow[]; overview: Overview
                 ? `${overview.humanityExcluded.toLocaleString('en-US')} left off by the humanity check`
                 : undefined,
           },
-          { label: 'Gas-free claims', value: overviewValue((o) => o.sponsoredClaims) },
+          ...(appFlags.sponsoredClaims ? [{ label: 'Gas-free claims', value: overviewValue((o) => o.sponsoredClaims) }] : []),
         ]}
       />
 

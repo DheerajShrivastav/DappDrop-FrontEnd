@@ -226,7 +226,7 @@ type Fixture = {
 }
 
 const AMOUNT = { value: '250', unit: 'EXAMPLE' }
-function claimPanel(view: RewardViewState, sponsored?: SponsoredClaimState, opts: { walletError?: string; nft?: boolean; rankLine?: string } = {}) {
+function claimPanel(view: RewardViewState, sponsored?: SponsoredClaimState, opts: { walletError?: string; nft?: boolean; rankLine?: string; gasFree?: boolean } = {}) {
   return function ClaimFixture(c: Campaign) {
     const status = getCampaignStatus(c)
     const label = opts.nft ? 'ERC721 #12' : '250 EXAMPLE'
@@ -235,6 +235,7 @@ function claimPanel(view: RewardViewState, sponsored?: SponsoredClaimState, opts
         <ClaimActions
           amountLabel={label}
           sponsored={sponsored}
+          sponsoredEnabled={opts.gasFree ?? true}
           onSponsoredClaim={() => {}}
           onRetrySponsored={() => {}}
           onWalletClaim={() => {}}
@@ -371,6 +372,15 @@ const FIXTURES: Record<string, Fixture> = {
     userTasks: done(['t1', 't2', 't3']),
     api: { list: 'published' },
     claim: claimPanel({ kind: 'claimable', amount: AMOUNT }, { phase: 'idle' }),
+  },
+  'p-claimable-wallet': {
+    label: 'Participant · claimable, gas-free off (the default)',
+    campaign: campaign({ settlement: CLAIMS }),
+    connected: true,
+    joined: true,
+    userTasks: done(['t1', 't2', 't3']),
+    api: { list: 'published' },
+    claim: claimPanel({ kind: 'claimable', amount: AMOUNT }, undefined, { gasFree: false }),
   },
   'p-claim-processing': {
     label: 'Participant · gas-free claim in progress',

@@ -15,6 +15,7 @@
 // remains available regardless of anything here.
 import { NextResponse } from 'next/server'
 import { verifyWalletSession } from '@/app/lib/dal'
+import { appFlags } from '@/config/app'
 import { enqueueSponsoredClaim, getSponsoredClaimStatus, RelayerError } from '@/lib/relayer'
 import { isValidEthereumAddress } from '@/lib/validation-utils'
 
@@ -63,6 +64,15 @@ export async function POST(request: Request) {
     // real ETH, so it never reaches the queue unvalidated.
     if (!isValidEthereumAddress(auth.wallet)) {
       return NextResponse.json({ error: 'Invalid account address' }, { status: 400 })
+    }
+
+    // While gas-free claiming is off nothing works through the queue, so don't add to it: answer
+    // now, and the UI falls back to the wallet claim (a tab opened earlier may still ask).
+    if (!appFlags.sponsoredClaims) {
+      return NextResponse.json(
+        { status: 'DECLINED', reason: 'It isn’t switched on yet', selfClaimAvailable: true },
+        { status: 200 },
+      )
     }
 
     const result = await enqueueSponsoredClaim(campaignId, auth.wallet)

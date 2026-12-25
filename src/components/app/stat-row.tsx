@@ -10,9 +10,9 @@ export type Stat = {
 }
 
 /**
- * The stat row (dashboard: Campaigns · Open now · Participants · Gas-free claims): serif figures
- * between hairlines, mono labels. 4 across on desktop, 2 on phones. Never an invented number:
- * pass `null` when it couldn't load.
+ * The stat row (dashboard: Campaigns · Open now · Participants, plus Gas-free claims when that's
+ * on): serif figures between hairlines, mono labels. One row on desktop, 2 across on phones. Never
+ * an invented number: pass `null` when it couldn't load.
  */
 export function StatRow({ stats, className, label = 'Summary' }: { stats: Stat[]; className?: string; label?: string }) {
   return (
