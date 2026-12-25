@@ -3,6 +3,9 @@ import { verifyWalletSession } from '@/app/lib/dal'
 import { requireCampaignHost } from '@/lib/require-host'
 import { proposeAllocation, AllocationError } from '@/lib/allocation'
 
+/** Seconds. Reading and confirming every participant takes a while on a large campaign. */
+export const maxDuration = 60
+
 /**
  * POST /api/campaigns/:campaignId/allocations/propose (BR-M1/M3, host-review trigger).
  * Host-only: runs the allocation pipeline for an Ended campaign and persists a new PROPOSED

@@ -4,6 +4,9 @@ import { requireCampaignHost } from '@/lib/require-host'
 import { proposeNFTAllocation } from '@/lib/nft-allocation'
 import { AllocationError } from '@/lib/allocation'
 
+/** Seconds. Reading and confirming every participant takes a while on a large campaign. */
+export const maxDuration = 60
+
 /**
  * POST /api/campaigns/:campaignId/nft-allocations/propose — NFT counterpart of
  * .../allocations/propose (BR-M1/M3, host-review trigger). Host-only: runs the NFT allocation
