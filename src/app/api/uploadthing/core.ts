@@ -6,19 +6,13 @@ const f = createUploadthing()
 
 // FileRouter for your app
 export const ourFileRouter = {
-  // Campaign image uploader with wallet authentication
+  // Campaign image uploader; needs the wallet's sign-in session
   campaignImage: f({ image: { maxFileSize: '4MB', maxFileCount: 1 } })
     .middleware(async () => {
       try {
-        const session = await verifyWalletSession()
-
-        if (!session?.walletAddress) {
-          throw new UploadThingError('Unauthorized: Invalid wallet signature')
-        }
-
-        return { walletAddress: session.walletAddress }
-      } catch (error) {
-        throw new UploadThingError('Unauthorized: Invalid wallet signature')
+        return await verifyWalletSession()
+      } catch {
+        throw new UploadThingError('Sign in with your wallet to upload an image.')
       }
     })
     .onUploadComplete(async ({ metadata, file }) => {

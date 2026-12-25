@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation'
 import dynamic from 'next/dynamic'
 import { Controller, FormProvider, useForm, useFieldArray } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { BrowserProvider } from 'ethers'
 import { resolveCampaignTiming, campaignTimingMessage } from '@/lib/campaign-timing'
 import { OptionCards } from '@/components/option-cards'
 import { RewardTokenStatus, tokenVerdict } from '@/components/reward-token-status'
@@ -49,7 +48,7 @@ import {
   type KeyValueItem,
 } from '@/components/app'
 import { useToast } from '@/hooks/use-toast'
-import { getSession, signAuthMessage } from '@/lib/wallet-auth'
+import { ensureSession } from '@/lib/wallet-auth'
 import { isSelfReportedTask, TASK_VERIFICATION_METHOD } from '@/lib/task-types'
 import { normalizeRequiredText, normalizeXHandle, parseXPostUrl } from '@/lib/x-task-fields'
 import { normalizeDiscordInvite, normalizeTelegramInvite } from '@/lib/invite-links'
@@ -70,6 +69,7 @@ import {
   getLatestBlockTimestamp,
   getCampaignById,
   quoteProtocolFee,
+  getWalletBrowserProvider,
   type DraftTaskInput,
 } from '@/lib/web3-service'
 import { generateCampaign } from '@/ai/flows/generate-campaign-flow'
@@ -475,21 +475,24 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
       })
       return
     }
-    // Task settings (Discord server, Telegram chat, payment terms) are saved host-only, which
-    // needs a wallet sign-in session. Check it BEFORE the first transaction: finding out after
-    // the campaign exists would leave it with tasks nobody can verify.
-    const sessionWallet = await getSession()
-    if (!sessionWallet || sessionWallet.toLowerCase() !== address.toLowerCase()) {
+    // The details and the task settings (Discord server, Telegram chat, payment terms) are saved
+    // host-only, which needs a wallet sign-in session. Get it BEFORE the first transaction:
+    // finding out after the campaign exists would leave it with tasks nobody can verify.
+    setIsLoading(true)
+    setCreationProgress('Checking your sign-in…')
+    try {
+      await ensureSession(getWalletBrowserProvider(), address)
+    } catch (e) {
+      setIsLoading(false)
+      setCreationProgress(null)
       toast({
         variant: 'destructive',
         title: 'Sign in with your wallet first',
-        description:
-          'Reconnect your wallet and approve the sign-in message, then try again. Nothing was sent.',
+        description: `${(e as Error).message} Nothing was sent.`,
       })
       return
     }
 
-    setIsLoading(true)
     // Tiered settlement has no Merkle tree to filter, so humanity gating for it is enforced by
     // a REQUIRED HUMANITY_VERIFICATION task instead (docs/HUMANITY_GATING.md point 3) —
     // auto-add one if the host enabled gating + tiered mode and didn't already add a task of
@@ -696,15 +699,11 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
       // Off-chain metadata: image/descriptions/reward name + the allocation policy and
       // humanity-gating flag the pipeline will read at tree-build time (BR-G2).
       try {
-        const authProvider = new BrowserProvider((window as any).ethereum)
-        const signer = await signAuthMessage(authProvider)
         await fetch(`/api/campaigns/${campaignId}/image`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             imageUrl: data.imageUrl || PLACEHOLDER_IMAGE_URL,
-            signature: signer.signature,
-            message: signer.message,
             shortDescription: data.shortDescription || '',
             longDescription: data.description || '',
             rewardType: data.reward.type,
@@ -1380,6 +1379,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                             <div className="grid gap-3">
                               {/* The placeholder is the form's "no image" value, so it renders as the empty dropzone. */}
                               <CampaignImageUpload
+                                address={address}
                                 value={uploadedImageUrl || (field.value !== PLACEHOLDER_IMAGE_URL && isHttpUrl(field.value) ? field.value : null)}
                                 onUploadComplete={(url) => {
                                   setUploadedImageUrl(url)

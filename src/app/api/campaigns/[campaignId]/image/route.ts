@@ -5,7 +5,7 @@ import config from '@/app/config'
 import Web3Campaigns from '@/lib/abi/Web3Campaigns.json'
 import { UTApi } from 'uploadthing/server'
 import { extractFileKeyFromUrl } from '@/lib/uploadthing'
-import { verifyAuthentication } from '@/lib/auth-utils'
+import { verifyWalletSession } from '@/app/lib/dal'
 
 const utapi = new UTApi()
 
@@ -26,8 +26,6 @@ export async function POST(
     // Parse request body
     const {
       imageUrl,
-      signature,
-      message,
       shortDescription,
       longDescription,
       rewardType,
@@ -38,26 +36,12 @@ export async function POST(
 
     console.log('📥 Request data received')
 
-    // Authentication: Verify signature to get authenticated address
-    if (!signature || !message) {
-      console.error('❌ Missing authentication credentials')
-      return NextResponse.json(
-        { error: 'Authentication required' },
-        { status: 401 }
-      )
+    let authenticatedAddress: string
+    try {
+      ;({ walletAddress: authenticatedAddress } = await verifyWalletSession())
+    } catch {
+      return NextResponse.json({ error: 'Not authenticated' }, { status: 401 })
     }
-
-    // Verify the signature and recover the signer's address
-    const authenticatedAddress = await verifyAuthentication(signature, message)
-    if (!authenticatedAddress) {
-      console.error('❌ Authentication failed: Invalid signature')
-      return NextResponse.json(
-        { error: 'Invalid authentication credentials' },
-        { status: 401 }
-      )
-    }
-
-    console.log('✅ Authenticated user:', authenticatedAddress)
 
     if (!imageUrl || typeof imageUrl !== 'string') {
       console.error('❌ Missing or invalid imageUrl')
@@ -301,28 +285,12 @@ export async function DELETE(
       return NextResponse.json({ error: 'Invalid campaignId' }, { status: 400 })
     }
 
-    // Parse request body
-    const { signature, message } = await request.json()
-
-    // Authentication: Verify signature
-    if (!signature || !message) {
-      console.error('❌ Missing authentication credentials')
-      return NextResponse.json(
-        { error: 'Authentication required' },
-        { status: 401 }
-      )
+    let authenticatedAddress: string
+    try {
+      ;({ walletAddress: authenticatedAddress } = await verifyWalletSession())
+    } catch {
+      return NextResponse.json({ error: 'Not authenticated' }, { status: 401 })
     }
-
-    const authenticatedAddress = await verifyAuthentication(signature, message)
-    if (!authenticatedAddress) {
-      console.error('❌ Authentication failed')
-      return NextResponse.json(
-        { error: 'Invalid authentication credentials' },
-        { status: 401 }
-      )
-    }
-
-    console.log('🗑️ Authenticated delete request from:', authenticatedAddress)
 
     // Fetch campaign from database
     const campaign = await prisma.campaignCache.findFirst({

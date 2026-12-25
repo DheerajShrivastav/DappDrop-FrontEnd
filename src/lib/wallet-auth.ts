@@ -1,6 +1,9 @@
 import { BrowserProvider } from 'ethers'
 import { createSiweMessage } from 'viem/siwe'
 
+/** A sign-in that failed for a reason that can be shown as it is. */
+export class SignInError extends Error {}
+
 /**
  * Sign-In With Ethereum (EIP-4361) client flow (FR-W3/W4). Fetches a server-issued nonce,
  * builds a proper SIWE message, has the wallet sign it, and posts it to the verify endpoint
@@ -14,9 +17,9 @@ export async function signInWithEthereum(
   const address = await signer.getAddress()
   const network = await provider.getNetwork()
 
-  // 1. Server-issued single-use nonce.
+  // 1. Server-issued nonce.
   const nonceRes = await fetch('/api/auth/nonce', { credentials: 'include' })
-  if (!nonceRes.ok) throw new Error('Could not obtain a sign-in nonce')
+  if (!nonceRes.ok) throw new SignInError('Could not start signing in. Please try again.')
   const { nonce } = (await nonceRes.json()) as { nonce: string }
 
   // 2. Build the EIP-4361 message. `domain`/`uri` come from the live origin so they match
@@ -41,7 +44,7 @@ export async function signInWithEthereum(
   })
   if (!verifyRes.ok) {
     const err = await verifyRes.json().catch(() => ({}))
-    throw new Error(err.error || 'Sign-in verification failed')
+    throw new SignInError(err.error || 'Sign-in verification failed')
   }
   return (await verifyRes.json()) as { address: string }
 }
@@ -64,16 +67,26 @@ export async function getSession(): Promise<string | null> {
 }
 
 /**
- * @deprecated Legacy per-request signature auth (homegrown timestamp nonce). Still used by
- * the image-upload / uploadthing-cleanup routes, which authenticate each write with a fresh
- * signature rather than a session. TODO(P1): migrate those routes to the SIWE session above
- * and delete this together with lib/auth-utils.ts.
+ * Make sure there is a session for `address`, the connected wallet. The wallet is asked to sign in
+ * again only when the session has expired or belongs to another wallet. Throws a SignInError if
+ * that doesn't work.
  */
-export async function signAuthMessage(provider: BrowserProvider) {
-  const signer = await provider.getSigner()
-  const address = await signer.getAddress()
-  const nonce = Date.now().toString()
-  const message = `Sign this message to authenticate with DappDrop\n\nWallet: ${address}\nNonce: ${nonce}`
-  const signature = await signer.signMessage(message)
-  return { signature, message, address }
+export async function ensureSession(
+  provider: BrowserProvider | null,
+  address: string | null,
+): Promise<void> {
+  if (!provider || !address) throw new SignInError('Connect your wallet, then try again.')
+  const current = await getSession()
+  if (current?.toLowerCase() === address.toLowerCase()) return
+  let signedIn: { address: string }
+  try {
+    signedIn = await signInWithEthereum(provider)
+  } catch (error) {
+    console.warn('Signing in again failed:', error)
+    if (error instanceof SignInError) throw error
+    throw new SignInError('Approve the sign-in message in your wallet, then try again.')
+  }
+  if (signedIn.address.toLowerCase() !== address.toLowerCase()) {
+    throw new SignInError('Your wallet switched to another account. Switch back, then try again.')
+  }
 }

@@ -3,6 +3,7 @@ import { cookies } from 'next/headers'
 import { recoverMessageAddress } from 'viem'
 import { parseSiweMessage, validateSiweMessage } from 'viem/siwe'
 import { prisma } from '@/lib/prisma'
+import { DEPLOYMENT_CHAIN } from '@/lib/deployment-chain'
 import {
   activeChainId,
   createSessionToken,
@@ -76,7 +77,7 @@ export async function POST(request: Request) {
   }
   if (parsed.chainId !== undefined && parsed.chainId !== activeChainId()) {
     return NextResponse.json(
-      { error: 'SIWE message is for the wrong chain' },
+      { error: `Your wallet is on another network. Switch to ${DEPLOYMENT_CHAIN.name}, then try again.` },
       { status: 401 },
     )
   }

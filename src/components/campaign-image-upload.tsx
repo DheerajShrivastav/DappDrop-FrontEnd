@@ -1,71 +1,35 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { BrowserProvider, Eip1193Provider } from 'ethers'
 import { useUploadThing } from '@/lib/uploadthing'
 import { useToast } from '@/hooks/use-toast'
-import { signAuthMessage } from '@/lib/wallet-auth'
+import { ensureSession } from '@/lib/wallet-auth'
+import { getWalletBrowserProvider } from '@/lib/web3-service'
 import { Button, Spinner } from '@/components/app'
 import { cn } from '@/lib/utils'
-// Extend window with ethereum property - matches web3-service.ts
-declare global {
-  interface Window {
-    ethereum?: Eip1193Provider & {
-      isMetaMask?: boolean
-      request: (...args: any[]) => Promise<any>
-      providers?: (Eip1193Provider & { isMetaMask?: boolean })[]
-    }
-  }
-}
 
 // Mirrors the `campaignImage` route config in src/app/api/uploadthing/core.ts. Checked on the
-// client too so an oversized or non-image file is rejected before the wallet signature prompt.
+// client too so an oversized or non-image file is rejected before anything is sent.
 const MAX_FILE_SIZE = 4 * 1024 * 1024
 
 interface CampaignImageUploadProps {
+  /** The connected wallet. Uploading needs its sign-in session. */
+  address: string | null
   /** The current image URL, shown as a preview. Pass null/undefined for the empty dropzone. */
   value?: string | null
   onUploadComplete?: (url: string) => void
   /** When provided, the preview gets a Remove action that calls this. */
   onRemove?: () => void
-  campaignId?: number
-  userAddress?: string
   className?: string
 }
 
 type Phase = 'idle' | 'signing' | 'uploading'
 
-/**
- * Set wallet authentication cookies for UploadThing middleware
- * Cookies are used because UploadThing handles its own request headers
- */
-async function setWalletAuthCookies(): Promise<void> {
-  const AUTH_COOKIE_MAX_AGE = 3600
-  if (typeof window.ethereum === 'undefined') {
-    throw new Error('Wallet not connected')
-  }
-
-  const provider = new BrowserProvider(window.ethereum)
-  const { signature, message } = await signAuthMessage(provider)
-  // Set cookies that will be sent with the upload request
-  document.cookie = `wallet-signature=${encodeURIComponent(signature)}; path=/; max-age=${AUTH_COOKIE_MAX_AGE}; SameSite=Strict`
-  document.cookie = `wallet-message=${encodeURIComponent(message)}; path=/; max-age=${AUTH_COOKIE_MAX_AGE}; SameSite=Strict`
-}
-
-/**
- * Clear wallet authentication cookies after upload completes or fails
- */
-function clearWalletAuthCookies(): void {
-  document.cookie = 'wallet-signature=; path=/; max-age=0'
-  document.cookie = 'wallet-message=; path=/; max-age=0'
-}
-
 export function CampaignImageUpload({
+  address,
   value,
   onUploadComplete,
   onRemove,
-  campaignId,
-  userAddress,
   className,
 }: CampaignImageUploadProps) {
   const [phase, setPhase] = useState<Phase>('idle')
@@ -81,18 +45,13 @@ export function CampaignImageUpload({
   const { startUpload } = useUploadThing('campaignImage', {
     uploadProgressGranularity: 'fine',
     onBeforeUploadBegin: async (files) => {
-      // Sign message and set wallet auth cookies before upload starts
       setPhase('signing')
       try {
-        await setWalletAuthCookies()
+        await ensureSession(getWalletBrowserProvider(), address)
       } catch (error) {
-        const errorMessage =
-          error instanceof Error
-            ? error.message
-            : 'Failed to sign authentication message'
         toast({
-          title: 'Authentication failed',
-          description: errorMessage,
+          title: 'Sign in to upload',
+          description: error instanceof Error ? error.message : undefined,
           variant: 'destructive',
         })
         throw error // Prevent upload from starting
@@ -101,13 +60,8 @@ export function CampaignImageUpload({
       return files
     },
     onUploadProgress: setProgress,
-    onClientUploadComplete: async (res) => {
-      clearWalletAuthCookies()
-
-      // UploadThing v7: URL can be in res[0].url (auto-populated) or res[0].serverData?.url (from onUploadComplete)
-      const fileData = res?.[0]
-      const imageUrl = fileData?.url || fileData?.serverData?.url
-
+    onClientUploadComplete: (res) => {
+      const imageUrl = res?.[0]?.url
       if (!imageUrl) {
         toast({
           title: 'Upload failed',
@@ -116,74 +70,13 @@ export function CampaignImageUpload({
         })
         return
       }
-
-      // If campaignId and userAddress are provided, save directly to database
-      if (campaignId != null && userAddress) {
-        try {
-          // Sign authentication message for the save operation
-          if (typeof window.ethereum === 'undefined') {
-            throw new Error('Wallet not connected')
-          }
-
-          const provider = new BrowserProvider(window.ethereum)
-          const signer = await provider.getSigner()
-          const address = await signer.getAddress()
-          const nonce = Date.now().toString()
-          const message = `Sign this message to authenticate with DappDrop\n\nWallet: ${address}\nNonce: ${nonce}`
-          const signature = await signer.signMessage(message)
-
-          const response = await fetch(`/api/campaigns/${campaignId}/image`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              imageUrl,
-              signature,
-              message,
-            }),
-          })
-
-          if (!response.ok) {
-            let errorMessage = 'Failed to save image'
-            try {
-              const error = await response.json()
-              errorMessage = error.error || errorMessage
-            } catch {
-              // If JSON parsing fails, use default error message
-            }
-            throw new Error(errorMessage)
-          }
-
-          toast({
-            title: 'Image updated',
-            description: 'Campaign image has been updated successfully',
-          })
-
-          onUploadComplete?.(imageUrl)
-        } catch (error) {
-          const errorMessage =
-            error instanceof Error
-              ? error.message
-              : 'Could not save image to database'
-          toast({
-            title: 'Failed to save image',
-            description: errorMessage,
-            variant: 'destructive',
-          })
-        }
-      } else {
-        // Just return the URL to parent component - no database operations
-        toast({
-          title: 'Image uploaded',
-          description: 'Image ready to be saved with campaign',
-        })
-
-        onUploadComplete?.(imageUrl)
-      }
+      toast({
+        title: 'Image uploaded',
+        description: 'Image ready to be saved with campaign',
+      })
+      onUploadComplete?.(imageUrl)
     },
     onUploadError: (error) => {
-      clearWalletAuthCookies()
       toast({
         title: 'Upload failed',
         description: error.message,
@@ -217,7 +110,7 @@ export function CampaignImageUpload({
     try {
       await startUpload([file])
     } catch {
-      // Signature rejection and upload errors are already surfaced as toasts above.
+      // Sign-in and upload errors are already surfaced as toasts above.
     } finally {
       setPhase('idle')
       setProgress(0)
@@ -247,7 +140,7 @@ export function CampaignImageUpload({
 
   const statusLabel =
     phase === 'signing'
-      ? 'Confirm the signature in your wallet…'
+      ? 'Checking your sign-in… Approve it in your wallet if asked.'
       : `Uploading… ${Math.round(progress)}%`
 
   const progressBar = (
