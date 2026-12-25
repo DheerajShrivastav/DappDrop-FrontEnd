@@ -47,11 +47,18 @@ NEXT_PUBLIC_HUMANITY_PORTAL_URL="https://testnet.humanity.org"
 
 ### 3. Database
 
-No migration needed from v1 — the same `humanityVerified` and `lastHumanityCheck` fields are used.
+The migration `20261225000000_user_humanity_id_hash` adds the nullable, unique column
+`User.humanityIdHash`. Apply it **before** the code that uses it goes live: the Prisma client reads
+every column, so code with the new schema fails on a database without it.
 
 ```bash
+npx prisma migrate deploy
 npx prisma generate
 ```
+
+Wallets verified before this column existed have no hash, so they don't count as human until the
+person runs the check again. Humanity's sandbox and production are separate systems: if you move
+from one to the other, clear `humanityVerified` and `humanityIdHash` first.
 
 ## How It Works (v2 OAuth Flow)
 
@@ -63,20 +70,37 @@ npx prisma generate
 4. User completes biometric verification (if not already done)
 5. Humanity Protocol redirects back to `/humanity-callback`
 6. Callback page exchanges the authorization code for an access token
-7. `verifyPresets` is called with the `is_human` preset
-8. Result is saved to the database and user is redirected back to the campaign
-9. Campaign page detects the verification result and auto-completes the task on blockchain
+7. It posts the token and the task (campaign and index) to `POST /api/verify-humanity`
+8. The server checks the person with Humanity, saves the result for the signed-in wallet and records the task
+9. User is redirected back to the campaign, which shows the task as done (or has the wallet record it, if the server couldn't submit it)
+
+### One person, one wallet
+
+A wallet counts as human only when it is verified **and** tied to a person (`countsAsHuman` in
+`src/lib/humanity-person.ts`; every reader uses it). The server reads the person's Humanity id with
+the access token (preset `humanity_uuid`, scope `identity:read`) and stores only a SHA-256 of it in
+`User.humanityIdHash`. The unique index refuses a second wallet for the same person, also when two
+requests arrive together. The id and the access token are never stored or logged.
 
 ### Architecture
 
 ```
 Modal → buildAuthUrl() → Humanity OAuth → /humanity-callback
-  → exchangeCodeForToken() → verifyPresets(['is_human'])
-  → POST /api/verify-humanity (save to DB)
+  → exchangeCodeForToken()
+  → POST /api/verify-humanity { accessToken, campaignId, taskIndex }
+      → is_human, humanity_uuid and the task's extra presets, checked by the server
+      → wallet tied to the person (User)
+      → platform signer attests the task for the signed-in wallet (verifyTaskCompletionWithSignature)
   → Redirect to campaign page
-  → useEffect detects result → POST /api/verify-task
-  → platform signer attests the task for the signed-in wallet (verifyTaskCompletionWithSignature)
 ```
+
+After a successful check the server also records the human check in the humanity-gated campaigns this
+wallet has **already joined** (`src/lib/humanity-tiered-attest.ts`). It never joins a campaign for
+anyone.
+
+A task that asks for more than the human check (e.g. `kyc_passed`) is completed only by this
+request, which names the task. `POST /api/verify-task` completes plain human-check tasks from the
+stored status and answers `needsHumanityCheck: true` for the others.
 
 Non-hold tasks settle only via signer attestation: the participant never calls `completeTask` for
 them (the contract reverts `NotSelfVerifiable`).
@@ -104,25 +128,32 @@ them (the contract reverts `NotSelfVerifiable`).
 | File | Purpose |
 |------|---------|
 | `src/lib/humanity.ts` | SDK instance, PKCE helpers, session storage utils |
-| `src/lib/humanity-service.ts` | Server-side DB operations (save/check verification) |
+| `src/lib/humanity-service.ts` | Server-side check with Humanity, and the stored status |
+| `src/lib/humanity-person.ts` | The rules: reading and hashing the id, who counts as human |
+| `src/lib/humanity-check-client.ts` | Browser side: run the check, sign in with the wallet if needed |
 | `src/app/humanity-callback/page.tsx` | OAuth callback handler |
-| `src/app/api/verify-humanity/route.ts` | API route (POST: save, GET: check cached) |
+| `src/app/api/verify-humanity/route.ts` | API route (POST: run the check, GET: stored status) |
 | `src/components/humanity-verification-modal.tsx` | Modal with OAuth flow trigger |
 | `src/app/campaign/[id]/page.tsx` | Campaign page with auto-complete on OAuth return |
 
 ### API Endpoints
 
 #### POST /api/verify-humanity
-Save verification result from the OAuth SDK flow.
+Run the check for the signed-in wallet (needs the DappDrop wallet session).
 
 **Request:**
 ```json
 {
+  "accessToken": "eyJ...",
   "walletAddress": "0x...",
-  "isHuman": true,
-  "accessToken": "eyJ..."
+  "campaignId": 12,
+  "taskIndex": 0
 }
 ```
+
+`walletAddress` is optional and only compared with the session. `campaignId` and `taskIndex` name the
+task to record; leave both out to verify the wallet without recording a task. What is checked is
+decided by the server: always `is_human`, plus the presets in the task's stored settings.
 
 **Response:**
 ```json
@@ -130,18 +161,30 @@ Save verification result from the OAuth SDK flow.
   "success": true,
   "isHuman": true,
   "walletAddress": "0x...",
-  "verifiedAt": "2025-01-01T00:00:00Z"
+  "verifiedAt": "2025-01-01T00:00:00Z",
+  "task": { "success": true, "attested": true, "submitted": true }
 }
 ```
 
+`task` is the named task's result in the same shape as `POST /api/verify-task`, or `null`.
+
+| Status | Meaning |
+|--------|---------|
+| 400 | No access token, half a task, or a task that isn't a Humanity check |
+| 401 | Not signed in with a wallet |
+| 403 | The session is for another wallet, Humanity didn't confirm the person, or it didn't accept the token (`needsHumanitySignIn: true`) |
+| 409 | The person already verified another wallet, or the wallet belongs to another person |
+| 429 | More than 10 checks in an hour for this wallet |
+| 502 / 503 | Humanity gave no usable id / couldn't be reached |
+
 #### GET /api/verify-humanity?walletAddress=0x...
-Check cached verification status (unchanged from v1).
+The stored status, true for 24 hours after the last check.
 
 ### Caching System
 
 - **Cache Duration**: 24 hours
 - **Storage**: PostgreSQL database (`User` table)
-- **Fields**: `humanityVerified`, `lastHumanityCheck`
+- **Fields**: `humanityVerified`, `humanityIdHash`, `lastHumanityCheck`
 
 ### Rate Limiting
 
@@ -151,11 +194,10 @@ Check cached verification status (unchanged from v1).
 
 ### Database Schema
 
-Unchanged from v1:
-
 ```prisma
 model User {
   humanityVerified    Boolean   @default(false)
+  humanityIdHash      String?   @unique
   lastHumanityCheck   DateTime?
 }
 
@@ -183,5 +225,5 @@ Wait 60 minutes or adjust limits in `humanity-service.ts`.
 If upgrading from v1 (API key approach):
 1. Remove `HUMANITY_API_KEY` and `HUMANITY_API_URL` env vars
 2. Add the new `NEXT_PUBLIC_HUMANITY_*` env vars
-3. No database migration needed
+3. Apply the migration in [Database](#3-database)
 4. Install `@humanity-org/connect-sdk` package

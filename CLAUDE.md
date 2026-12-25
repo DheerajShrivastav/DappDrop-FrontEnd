@@ -75,7 +75,7 @@ Web3Provider (RainbowKit + Wagmi + React Query)
 
 ### Task verification flow
 
-Since contracts PR #24, `completeTask()` on-chain self-verifies only `ONCHAIN_HOLD_ERC20` / `ONCHAIN_HOLD_ERC721` (a balance check in the transaction); every other type reverts `NotSelfVerifiable`. Those types go through `POST /api/verify-task` (and `GET /api/verify-humanity` for `HUMANITY_VERIFICATION`), where the backend checks the task and the `SIGNER_ROLE` key signs an EIP-712 attestation that is submitted via `verifyTaskCompletionWithSignature` (or self-submitted from the wallet with `submitAttestationFromWallet` if the backend couldn't). The `completeTask()` wrapper in `web3-service.ts` refuses non-hold types and uses `staticCall` as a pre-flight before sending.
+Since contracts PR #24, `completeTask()` on-chain self-verifies only `ONCHAIN_HOLD_ERC20` / `ONCHAIN_HOLD_ERC721` (a balance check in the transaction); every other type reverts `NotSelfVerifiable`. Those types go through `POST /api/verify-task` (and `POST /api/verify-humanity` for `HUMANITY_VERIFICATION`: it runs the check for the signed-in wallet and records the named task), where the backend checks the task and the `SIGNER_ROLE` key signs an EIP-712 attestation that is submitted via `verifyTaskCompletionWithSignature` (or self-submitted from the wallet with `submitAttestationFromWallet` if the backend couldn't). The `completeTask()` wrapper in `web3-service.ts` refuses non-hold types and uses `staticCall` as a pre-flight before sending.
 
 ### Contract errors
 
