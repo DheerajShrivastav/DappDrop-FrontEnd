@@ -5,7 +5,7 @@ import { useToast } from '@/hooks/use-toast'
 import type { Campaign } from '@/lib/types'
 import { submitNFTMerkleRoot, mapContractRevertToMessage } from '@/lib/web3-service'
 import { plural } from '@/components/app/format'
-import { ListReview } from './list-review'
+import { ListReview, listProblem, type ListProblem } from './list-review'
 
 type NFTAllocationEntry = { wallet: string; standard: string | null; tokenId: string | null; amount: string; tasksCompleted: number }
 type NFTAllocationSummary = {
@@ -19,6 +19,9 @@ type NFTAllocationSummary = {
   publishedAt: string | null
   excludedForHumanity: string[]
   entries: NFTAllocationEntry[]
+  /** Host only, read from the chain: see getNFTAllocationClaimState. */
+  alreadyPaid?: number
+  outdated?: boolean
 }
 
 /**
@@ -34,18 +37,20 @@ export function NFTSettlementPanel({ campaign }: { campaign: Campaign }) {
   const [isLoading, setIsLoading] = useState(true)
   const [isProposing, setIsProposing] = useState(false)
   const [isPublishing, setIsPublishing] = useState(false)
+  const [problem, setProblem] = useState<ListProblem | null>(null)
   const [isRepublishConfirmOpen, setIsRepublishConfirmOpen] = useState(false)
 
-  const fetchLatest = async () => {
-    setIsLoading(true)
+  const fetchLatest = async (): Promise<NFTAllocationSummary | null> => {
     try {
       const res = await fetch(`/api/campaigns/${campaign.id}/nft-allocations/latest`, { credentials: 'include' })
       const data = await res.json()
       setAllocation(res.ok ? data.allocation : null)
       setLivePublishedVersion(res.ok ? data.livePublishedVersion ?? null : null)
+      return res.ok ? data.allocation : null
     } catch {
       setAllocation(null)
       setLivePublishedVersion(null)
+      return null
     } finally {
       setIsLoading(false)
     }
@@ -54,22 +59,31 @@ export function NFTSettlementPanel({ campaign }: { campaign: Campaign }) {
   const isRepublish = livePublishedVersion !== null && allocation !== null && livePublishedVersion !== allocation.version
 
   useEffect(() => {
+    setIsLoading(true)
+    setProblem(null)
     fetchLatest()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [campaign.id])
 
-  const handlePropose = async () => {
+  const handlePropose = async (confirmEmpty = false) => {
     setIsProposing(true)
     try {
       const res = await fetch(`/api/campaigns/${campaign.id}/nft-allocations/propose`, {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
+        body: JSON.stringify({ confirmEmpty }),
       })
       const data = await res.json()
+      const found = res.ok ? null : listProblem(data)
+      setProblem(found)
+      if (found) return
       if (!res.ok) throw new Error(data.error || 'Failed to propose NFT allocation')
       toast({
         title: 'List proposed',
-        description: `${plural(data.allocation.entries.length, 'wallet')}, one NFT each. Check it below, then publish.`,
+        description: confirmEmpty
+          ? 'Nobody is on it. Publish it below, then close the campaign.'
+          : `${plural(data.allocation.entries.length, 'wallet')}, one NFT each. Check it below, then publish.`,
       })
       await fetchLatest()
     } catch (e: any) {
@@ -96,11 +110,24 @@ export function NFTSettlementPanel({ campaign }: { campaign: Campaign }) {
     if (!allocation) return
     setIsRepublishConfirmOpen(false)
     setIsPublishing(true)
+
+    // Claims from the live list keep going while a corrected one waits here, so look again first.
+    const latest = await fetchLatest()
+    if (!latest || latest.outdated || latest.version !== allocation.version) {
+      toast({
+        variant: 'destructive',
+        title: 'The list wasn’t published',
+        description: latest ? 'It changed since you opened this page. Check it below first.' : 'We couldn’t check the list. Try again in a moment.',
+      })
+      setIsPublishing(false)
+      return
+    }
+
     try {
       await submitNFTMerkleRoot(campaign.id, allocation.root)
       toast({
         title: 'List published',
-        description: 'Claims open in 24 hours, after the public review.',
+        description: allocation.entries.length === 0 ? 'Nobody is on it. You can close the campaign now.' : 'Claims open in 24 hours, after the public review.',
       })
     } catch (e: any) {
       toast({
@@ -144,10 +171,14 @@ export function NFTSettlementPanel({ campaign }: { campaign: Campaign }) {
       columns={['Wallet', 'Item', 'Qty']}
       rows={(allocation?.entries ?? []).map((e) => ({ key: e.wallet, wallet: e.wallet, cells: [`${e.standard ?? ''} #${e.tokenId ?? ''}`, e.amount] }))}
       excluded={allocation?.excludedForHumanity}
+      alreadyPaid={allocation?.alreadyPaid}
+      outdated={allocation?.outdated}
+      problem={problem}
       isClosed={isClosed}
       isProposing={isProposing}
       isPublishing={isPublishing}
-      onPropose={handlePropose}
+      onPropose={() => handlePropose()}
+      onProposeEmpty={() => handlePropose(true)}
       onPublish={handlePublish}
       republishOpen={isRepublishConfirmOpen}
       onRepublishOpenChange={setIsRepublishConfirmOpen}

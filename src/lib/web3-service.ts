@@ -25,6 +25,8 @@ import {
   getGraphParticipantAddresses,
   getGraphParticipants,
 } from './graph-service'
+import { scanLogsNewestFirst } from './log-scan'
+import { findAllParticipants } from './participants'
 
 // Extend the Window interface to include ethereum
 declare global {
@@ -54,7 +56,6 @@ const HOST_ROLE_CACHE_TTL_MS = 30 * 1000
 
 type ParticipantAddressCacheEntry = {
   addresses: string[]
-  lastBlock: number
   updatedAt: number
   inFlight?: Promise<string[]>
 }
@@ -2953,7 +2954,80 @@ export const getUserTaskCompletionStatus = async (
   }
 }
 
-// Function to get basic participant addresses for a campaign
+/** Multicall3, at the same address on every chain that has it (Sepolia does). */
+const MULTICALL3_ADDRESS = '0xcA11bde05977b3631167028862bE2a173976CA11'
+const MULTICALL3_ABI = [
+  'function aggregate3((address target, bool allowFailure, bytes callData)[] calls) view returns ((bool success, bytes returnData)[])',
+]
+const MULTICALL_BATCH = 400
+const DIRECT_READ_CONCURRENCY = 20
+
+/**
+ * One view function read for many argument lists, straight from the contract. Grouped through
+ * Multicall3 so a campaign with thousands of participants takes a handful of requests, or call by
+ * call where the chain doesn't have it. Throws if any single read fails.
+ */
+const readMany = async <T>(
+  target: Contract,
+  fn: string,
+  argLists: unknown[][],
+  blockTag: ethers.BlockTag = 'latest',
+): Promise<T[]> => {
+  if (argLists.length === 0) return []
+  const provider = target.runner as ethers.Provider
+  if ((await provider.getCode(MULTICALL3_ADDRESS)) === '0x') {
+    return runWithConcurrency(argLists, DIRECT_READ_CONCURRENCY, (args) =>
+      target[fn](...args, { blockTag }) as Promise<T>,
+    )
+  }
+  const multicall = new ethers.Contract(MULTICALL3_ADDRESS, MULTICALL3_ABI, provider)
+  const address = await target.getAddress()
+  const batches: unknown[][][] = []
+  for (let i = 0; i < argLists.length; i += MULTICALL_BATCH) batches.push(argLists.slice(i, i + MULTICALL_BATCH))
+  const results = await runWithConcurrency(batches, PARTICIPANT_QUERY_CONCURRENCY, async (batch) => {
+    const returned: { returnData: string }[] = await multicall.aggregate3(
+      batch.map((args) => ({
+        target: address,
+        allowFailure: false,
+        callData: target.interface.encodeFunctionData(fn, args),
+      })),
+      { blockTag },
+    )
+    return returned.map((r) => target.interface.decodeFunctionResult(fn, r.returnData)[0] as T)
+  })
+  return results.flat()
+}
+
+/**
+ * Every participant of a campaign: the candidates the contract confirms, plus whoever is missing
+ * from its events (see findAllParticipants). The count and the confirmations are read at one block,
+ * so a wallet joining meanwhile can't make them disagree. Throws when they don't add up.
+ */
+const readAllParticipantAddresses = async (
+  campaignId: string,
+  candidates: string[],
+): Promise<string[]> => {
+  const c = getEntrypointReadContract()
+  const blockTag = await (c.runner as ethers.Provider).getBlockNumber()
+  const { totalParticipants } = await c.getCampaign(campaignId, { blockTag })
+  const filter = c.filters.ParticipantTaskCompleted(campaignId)
+  return findAllParticipants({
+    candidates,
+    total: Number(totalParticipants),
+    confirm: (wallets) =>
+      readMany<boolean>(c, 'hasParticipated', wallets.map((w) => [campaignId, w]), blockTag),
+    scan: (add) =>
+      scanLogsNewestFirst({
+        firstBlock: config.addresses.deployBlock,
+        lastBlock: blockTag,
+        query: (from, to) => c.queryFilter(filter, from, to),
+        onLogs: (logs) => add(logs.map((log) => (log as ethers.EventLog).args.participant)),
+      }),
+  })
+}
+
+// Function to get basic participant addresses for a campaign. Throws when they can't be read:
+// a caller that can live without them decides that for itself.
 export const getCampaignParticipantAddresses = async (
   campaignId: string,
 ): Promise<string[]> => {
@@ -2962,190 +3036,124 @@ export const getCampaignParticipantAddresses = async (
   // the network every time.
   const cacheKey = `${config.chainId}:${config.campaignFactoryAddress ?? 'unknown'}:${campaignId}`
   const cached = participantAddressesCache.get(cacheKey)
-  const now = Date.now()
 
-  if (cached && now - cached.updatedAt < PARTICIPANT_CACHE_TTL_MS) {
+  if (cached?.inFlight) return cached.inFlight
+  if (cached && Date.now() - cached.updatedAt < PARTICIPANT_CACHE_TTL_MS) {
     return cached.addresses
   }
 
-  if (cached?.inFlight) {
-    return cached.inFlight
-  }
-
-  const fetchPromise = (async () => {
-    // --- Fast path: The Graph subgraph (replaces chunked event log scanning) ---
-    const graphResult = await getGraphParticipantAddresses(campaignId)
-    if (graphResult !== null) {
-      participantAddressesCache.set(cacheKey, {
-        addresses: graphResult,
-        lastBlock: cached?.lastBlock ?? 0,
-        updatedAt: Date.now(),
-      })
-      return graphResult
-    }
-
-    // --- Fallback: event log scan (original behaviour) ---
-    console.log(
-      'getCampaignParticipantAddresses called with campaignId:',
-      campaignId,
-    )
-
-    let contractToUse = getReadOnlyContract() ?? contract
-
-    if (!contractToUse) {
-      console.log('No contract available after initialization')
-      return cached?.addresses ?? []
-    }
-
-    let providerInstance = contractToUse.runner as ethers.Provider | null
-    if (
-      !providerInstance ||
-      typeof providerInstance.getBlockNumber !== 'function'
-    ) {
-      providerInstance = new ethers.JsonRpcProvider(TARGET_RPC_URL)
-      contractToUse = new ethers.Contract(
-        config.campaignFactoryAddress!,
-        Web3Campaigns.abi,
-        providerInstance,
-      )
-    }
-    console.log('Using provider:', providerInstance?.constructor?.name)
-
-    const latestBlock = await providerInstance.getBlockNumber()
-    const cachedLastBlock = cached?.lastBlock ?? null
-    const startBlock = cachedLastBlock
-      ? Math.min(cachedLastBlock + 1, latestBlock)
-      : Math.max(0, latestBlock - 49999)
-
-    if (startBlock > latestBlock) {
-      return cached?.addresses ?? []
-    }
-
-    console.log('Querying events from block', startBlock, 'to', latestBlock)
-
-    const filter = contractToUse.filters.ParticipantTaskCompleted(campaignId)
-    console.log('Filter created:', filter)
-
-    const events: any[] = []
-    let chunkSize = MAX_LOG_RANGE_FALLBACK
-
-    const parseLogRangeLimit = (message: string): number | null => {
-      const rangeMatch = message.match(/up to a (\d+) block range/i)
-      if (rangeMatch?.[1]) {
-        const maxRange = Number(rangeMatch[1])
-        if (!Number.isNaN(maxRange)) {
-          return Math.max(1, maxRange - 1)
-        }
-      }
-
-      const recommendedMatch = message.match(
-        /\[(0x[0-9a-fA-F]+),\s*(0x[0-9a-fA-F]+)\]/,
-      )
-      if (recommendedMatch?.[1] && recommendedMatch?.[2]) {
-        const from = Number.parseInt(recommendedMatch[1], 16)
-        const to = Number.parseInt(recommendedMatch[2], 16)
-        if (!Number.isNaN(from) && !Number.isNaN(to) && to >= from) {
-          return Math.max(1, to - from)
-        }
-      }
-
-      return null
-    }
-
-    let fromBlock = startBlock
-    while (fromBlock <= latestBlock) {
-      const toBlock = Math.min(fromBlock + chunkSize, latestBlock)
-
-      try {
-        const chunkEvents = await contractToUse.queryFilter(
-          filter,
-          fromBlock,
-          toBlock,
-        )
-        if (chunkEvents.length) {
-          events.push(...chunkEvents)
-        }
-        fromBlock = toBlock + 1
-      } catch (error: any) {
-        const errorMessage =
-          error?.error?.message || error?.shortMessage || error?.message || ''
-        const maxRange = parseLogRangeLimit(errorMessage)
-
-        if (maxRange && maxRange < chunkSize) {
-          chunkSize = Math.max(1, maxRange)
-          console.warn('Reducing log query range due to RPC limits:', {
-            chunkSize,
-            errorMessage,
-          })
-          continue
-        }
-
-        throw error
-      }
-    }
-
-    console.log('Raw events found:', events.length, events)
-
-    const participantSet = new Set<string>(
-      (cached?.addresses ?? []).map((address) => address.toLowerCase()),
-    )
-
-    events.forEach((event: any, index) => {
-      console.log(`Event ${index}:`, event.args)
-      const participant = event.args?.[1]
-      if (participant) {
-        console.log('Adding participant:', participant)
-        participantSet.add(participant.toLowerCase())
-      }
-    })
-
-    const participantAddresses = Array.from(participantSet)
-    console.log('Found participant addresses:', {
-      campaignId,
-      addresses: participantAddresses,
-      eventsCount: events.length,
-    })
-
-    participantAddressesCache.set(cacheKey, {
-      addresses: participantAddresses,
-      lastBlock: latestBlock,
-      updatedAt: Date.now(),
-    })
-
-    return participantAddresses
-  })()
-
+  const inFlight = (async () =>
+    (await getGraphParticipantAddresses(campaignId)) ??
+    readAllParticipantAddresses(campaignId, cached?.addresses ?? []))()
   participantAddressesCache.set(cacheKey, {
     addresses: cached?.addresses ?? [],
-    lastBlock: cached?.lastBlock ?? 0,
     updatedAt: cached?.updatedAt ?? 0,
-    inFlight: fetchPromise,
+    inFlight,
   })
 
   try {
-    return await fetchPromise
-  } catch (error: any) {
-    if (error?.code === 'BAD_DATA' || error?.code === 'CALL_EXCEPTION') {
-      console.warn(
-        `Campaign ${campaignId} participants not found/reverted (probably uncreated).`,
-      )
-    } else {
-      console.warn(
-        'Error fetching participant addresses:',
-        error?.message || 'Unknown error',
-      )
-    }
-    return cached?.addresses ?? []
-  } finally {
-    const latest = participantAddressesCache.get(cacheKey)
-    if (latest?.inFlight === fetchPromise) {
-      participantAddressesCache.set(cacheKey, {
-        addresses: latest.addresses,
-        lastBlock: latest.lastBlock,
-        updatedAt: latest.updatedAt,
-      })
-    }
+    const addresses = await inFlight
+    participantAddressesCache.set(cacheKey, { addresses, updatedAt: Date.now() })
+    return addresses
+  } catch (error) {
+    if (cached) participantAddressesCache.set(cacheKey, cached)
+    else participantAddressesCache.delete(cacheKey)
+    throw error
   }
+}
+
+/**
+ * Every participant with the tasks they have completed, for building a reward list. Wallets come
+ * from the indexer and from `candidates` (the caller's own records), the contract confirms each
+ * one, and its events fill in whoever is still missing. What each wallet completed is always read
+ * from the contract. Throws rather than returning an incomplete answer, and never uses a cache.
+ */
+export const readParticipantsForRewardList = async (
+  campaignId: string,
+  candidates: string[],
+): Promise<{ address: string; completed: boolean[]; tasksCompleted: number }[]> => {
+  const c = getEntrypointReadContract()
+  const taskCount: number = (await c.getCampaign(campaignId)).tasks.length
+  const indexed = (await getGraphParticipantAddresses(campaignId)) ?? []
+  const addresses = await readAllParticipantAddresses(campaignId, [...indexed, ...candidates])
+
+  const flags = await readMany<boolean>(
+    c,
+    'hasCompletedTask',
+    addresses.flatMap((address) =>
+      Array.from({ length: taskCount }, (_, taskIndex) => [campaignId, address, taskIndex]),
+    ),
+  )
+  return addresses.map((address, i) => {
+    const completed = flags.slice(i * taskCount, (i + 1) * taskCount)
+    return { address, completed, tasksCompleted: completed.filter(Boolean).length }
+  })
+}
+
+/** Which of these wallets have already claimed this campaign's token reward, from any list. */
+export const readERC20Claimed = async (campaignId: string, wallets: string[]): Promise<boolean[]> =>
+  readMany<boolean>(getEntrypointReadContract(), 'hasClaimedERC20', wallets.map((w) => [campaignId, w]))
+
+/** Which of these reward-list leaves have been claimed on the campaign's NFT module. */
+export const readNFTLeavesClaimed = async (
+  moduleAddress: string,
+  campaignId: string,
+  leaves: string[],
+): Promise<boolean[]> =>
+  readMany<boolean>(
+    getNFTSettlementModuleContract(moduleAddress, getEntrypointReadContract().runner!),
+    'isNFTLeafClaimed',
+    leaves.map((leaf) => [campaignId, leaf]),
+  )
+
+/** Which of these deposited NFTs the contract still holds for the campaign, in full. */
+export const readNFTsHeld = async (
+  moduleAddress: string,
+  campaignId: string,
+  items: { tokenAddress: string; standard: string; tokenId: string; amount: string }[],
+): Promise<boolean[]> => {
+  const c = getNFTSettlementModuleContract(moduleAddress, getEntrypointReadContract().runner!)
+  const args = (i: (typeof items)[number]) => [campaignId, i.tokenAddress, i.tokenId]
+  const is721 = (i: (typeof items)[number]) => i.standard === 'ERC721'
+  const [held721, held1155] = await Promise.all([
+    readMany<boolean>(c, 'isERC721Escrowed', items.filter(is721).map(args)),
+    readMany<bigint>(c, 'getERC1155Escrowed', items.filter((i) => !is721(i)).map(args)),
+  ])
+  let a = 0
+  let b = 0
+  return items.map((i) => (is721(i) ? held721[a++] : held1155[b++] >= BigInt(i.amount)))
+}
+
+/**
+ * The wallets that received these NFTs, from the module's claim events. Throws unless every one
+ * of them is accounted for.
+ */
+export const readNFTRecipientsFromLogs = async (
+  moduleAddress: string,
+  campaignId: string,
+  items: { tokenAddress: string; tokenId: string }[],
+): Promise<string[]> => {
+  const provider = getEntrypointReadContract().runner as ethers.Provider
+  const c = getNFTSettlementModuleContract(moduleAddress, provider)
+  const key = (token: string, tokenId: string | bigint) => `${token.toLowerCase()}:${tokenId}`
+  const missing = new Set(items.map((i) => key(i.tokenAddress, i.tokenId)))
+  const wallets = new Set<string>()
+  const filter = c.filters.NFTRewardClaimed(campaignId)
+  const complete = await scanLogsNewestFirst({
+    firstBlock: config.addresses.deployBlock,
+    lastBlock: await provider.getBlockNumber(),
+    query: (from, to) => c.queryFilter(filter, from, to),
+    onLogs: (logs) => {
+      for (const log of logs) {
+        const { account, token, tokenId } = (log as ethers.EventLog).args
+        wallets.add(account.toLowerCase())
+        missing.delete(key(token, tokenId))
+      }
+      return missing.size === 0
+    },
+  })
+  if (!complete) throw new Error(`No claim event found for ${missing.size} NFT(s) that left the contract.`)
+  return Array.from(wallets)
 }
 
 export const getCampaignParticipants = async (

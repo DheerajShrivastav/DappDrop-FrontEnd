@@ -2,16 +2,18 @@ import 'server-only'
 
 import { StandardMerkleTree } from '@openzeppelin/merkle-tree'
 import { prisma } from './prisma'
-import { filterQualifyingParticipants } from './reward-qualification'
 import {
   getCampaignByIdWithMetadata,
-  getCampaignParticipants,
   getPinnedNFTModule,
   getNFTSettlementOnChain,
   isNFTLeafClaimedOnChain,
+  readNFTLeavesClaimed,
+  readNFTRecipientsFromLogs,
+  readNFTsHeld,
 } from './web3-service'
-import { isHumanityVerifiedDurable } from './humanity-service'
-import { AllocationError, type AllocationClaimStatus } from './allocation'
+import type { AllocationClaimStatus } from './allocation'
+import { AllocationError, collectQualifyingWallets } from './reward-list-data'
+import { NFT_LEAF, assignNFTs, emptyNFTList, nftLeaf, splitByClaimed } from './reward-list-rules'
 
 const ZERO_ROOT = '0x' + '00'.repeat(32)
 
@@ -20,8 +22,8 @@ const ZERO_ROOT = '0x' + '00'.repeat(32)
  * MerkleTree/AllocationEntry models, humanity-gating filter, and 24h dispute window as the
  * ERC20 pipeline (src/lib/allocation.ts), per the standing "extend, don't duplicate"
  * instruction. Only two things differ, both because NFTs are discrete items, not a divisible
- * pool: the leaf encoding (verified byte-exact against NFTSettlementModule.sol — see the
- * comment on the tree construction below) and the allocation POLICY.
+ * pool: the leaf encoding (verified byte-exact against NFTSettlementModule.sol — see NFT_LEAF
+ * in reward-list-rules.ts) and the allocation POLICY.
  *
  * Default policy (PRD "smallest reasonable default" — no NFT equivalent of Q3 exists yet, so
  * this is the analogous default): ONE_PER_WALLET_ROUND_ROBIN. Qualifying wallets (same
@@ -29,7 +31,8 @@ const ZERO_ROOT = '0x' + '00'.repeat(32)
  * deterministic, re-proposal-stable order, then deposited items (src/lib/... NFTDeposit rows,
  * tracked off-chain because the contract exposes no enumerable "every tokenId ever deposited"
  * view) are handed out one-per-wallet in deposit order until either wallets or items run out.
- * If there are more qualifying wallets than deposited items, the excess wallets get NO
+ * Every list starts from the items the contract still holds and the wallets that haven't received
+ * one, whatever earlier lists said. If there are more qualifying wallets than deposited items, the excess wallets get NO
  * allocation this round — flagged in the proposal response so the host can deposit more and
  * re-propose. Splitting a single ERC1155 tokenId's balance across multiple winners, or
  * assigning multiple distinct items to one wallet, are both out of scope for this default and
@@ -52,13 +55,51 @@ export type ProposedNFTAllocation = {
   }[]
   excludedForHumanity: string[]
   unallocatedQualifyingWallets: string[] // qualified but no item left to assign
+  /** Wallets that already received an NFT from an earlier list. They keep it and aren't on this one. */
+  alreadyPaid: number
 }
 
-export async function proposeNFTAllocation(campaignId: number): Promise<ProposedNFTAllocation> {
+type PaidNFT = { wallet: string; tokenAddress: string; standard: string; tokenId: string; amount: string }
+
+/** Entries of this campaign's lists whose NFT has been claimed, read from the chain. */
+async function findClaimedNFTEntries(
+  moduleAddress: string,
+  campaignId: number,
+  wallet?: string,
+): Promise<PaidNFT[]> {
+  const rows = await prisma.allocationEntry.findMany({
+    where: { campaignId, wallet, merkleTree: { rewardKind: 'NFT' } },
+    select: { wallet: true, nftStandard: true, tokenId: true, amount: true, merkleTree: { select: { token: true } } },
+  })
+  // The same wallet and item in several versions is the same leaf.
+  const byLeaf = new Map<string, PaidNFT>()
+  for (const r of rows) {
+    const item = { standard: r.nftStandard!, tokenId: r.tokenId!, amount: r.amount }
+    byLeaf.set(StandardMerkleTree.of([nftLeaf(r.wallet, r.merkleTree.token, item)], NFT_LEAF).root, {
+      wallet: r.wallet,
+      tokenAddress: r.merkleTree.token,
+      ...item,
+    })
+  }
+  const claimed = await readNFTLeavesClaimed(moduleAddress, String(campaignId), Array.from(byLeaf.keys()))
+  return Array.from(byLeaf.values()).filter((_, i) => claimed[i])
+}
+
+const itemKey = (i: { tokenAddress: string; tokenId: string }) => `${i.tokenAddress.toLowerCase()}:${i.tokenId}`
+
+export async function proposeNFTAllocation(
+  campaignId: number,
+  { confirmEmpty = false }: { confirmEmpty?: boolean } = {},
+): Promise<ProposedNFTAllocation> {
   const campaign = await getCampaignByIdWithMetadata(String(campaignId))
   if (!campaign) throw new AllocationError('Campaign not found')
-  if (campaign.status !== 'Ended' && campaign.status !== 'Closed') {
-    throw new AllocationError('Allocations can only be proposed once the campaign has Ended.')
+  if (campaign.status !== 'Ended') {
+    // Closed is refused for the same reason as in proposeAllocation: setNFTMerkleRoot reverts.
+    throw new AllocationError(
+      campaign.status === 'Closed'
+        ? 'This campaign is closed, so its reward list can no longer be changed.'
+        : 'Allocations can only be proposed once the campaign has Ended.',
+    )
   }
 
   const cache = await prisma.campaignCache.findFirst({ where: { campaignId } })
@@ -70,72 +111,70 @@ export async function proposeNFTAllocation(campaignId: number): Promise<Proposed
   }
 
   const deposits = await prisma.nFTDeposit.findMany({
-    where: { campaignId, allocated: false },
+    where: { campaignId },
     orderBy: { createdAt: 'asc' },
   })
   if (deposits.length === 0) {
-    throw new AllocationError('No unallocated NFT deposits for this campaign.')
+    throw new AllocationError('We have no record of NFTs deposited for this campaign.')
   }
-  const tokenAddress = deposits[0].tokenAddress
 
   const totalTasks = campaign.tasks.length
   if (totalTasks === 0) {
     throw new AllocationError('This campaign has no tasks to qualify against.')
   }
 
-  const participants = await getCampaignParticipants(campaign)
-  // Every REQUIRED task (optional ones don't count) — see reward-qualification.ts.
-  let qualifying = await filterQualifyingParticipants(campaignId, participants)
-
-  const excludedForHumanity: string[] = []
-  if (humanityGated) {
-    const checked = await Promise.all(
-      qualifying.map(async (p) => ({ p, verified: await isHumanityVerifiedDurable(p.address) })),
-    )
-    qualifying = checked
-      .filter((c) => {
-        if (!c.verified) excludedForHumanity.push(c.p.address)
-        return c.verified
-      })
-      .map((c) => c.p)
-  }
-
-  if (qualifying.length === 0) {
-    throw new AllocationError(
-      'No qualifying wallets to allocate to' +
-        (humanityGated ? ' (none completed every task and are Humanity-verified).' : ' (none completed every task).'),
-    )
-  }
-
-  // Deterministic order (address sort) so re-proposing without new deposits/participants
-  // reproduces the same assignment — never re-derive from a non-deterministic source.
-  qualifying = [...qualifying].sort((a, b) => a.address.localeCompare(b.address))
-
-  const assignedCount = Math.min(qualifying.length, deposits.length)
-  const entries = qualifying.slice(0, assignedCount).map((p, i) => {
-    const d = deposits[i]
-    return {
-      wallet: p.address.toLowerCase(),
-      standard: d.standard as 'ERC721' | 'ERC1155',
-      tokenId: d.tokenId,
-      amount: d.amount,
-      tasksCompleted: p.tasksCompleted,
-    }
+  const { qualifying, excludedForHumanity } = await collectQualifyingWallets(campaignId, {
+    humanityGated,
+    confirmEmpty,
   })
-  const unallocatedQualifyingWallets = qualifying.slice(assignedCount).map((p) => p.address.toLowerCase())
 
-  const tree = StandardMerkleTree.of(
-    entries.map((e) => [
-      e.wallet,
-      e.standard === 'ERC721' ? 0 : 1, // CampaignStorage.NFTStandard — verified against the enum in CampaignStorage.sol
-      tokenAddress,
-      e.tokenId,
-      e.amount,
-    ]),
-    // Byte-exact match to NFTSettlementModule.sol's leaf:
-    // keccak256(bytes.concat(keccak256(abi.encode(account, uint8(standard), token, tokenId, amount))))
-    ['address', 'uint8', 'address', 'uint256', 'uint256'],
+  // Who already has one, then what is still held, in that order: an NFT claimed in between shows
+  // up as gone without a known recipient, and the claim events settle who has it.
+  const paidEntries = await findClaimedNFTEntries(moduleAddress, campaignId)
+  const held = await readNFTsHeld(moduleAddress, String(campaignId), deposits)
+  const available = deposits.filter((_, i) => held[i])
+  const paidWallets = new Set(paidEntries.map((e) => e.wallet))
+  const accountedFor = new Set(paidEntries.map(itemKey))
+  const unexplained = deposits.filter((d, i) => !held[i] && !accountedFor.has(itemKey(d)))
+  if (unexplained.length > 0) {
+    try {
+      const recipients = await readNFTRecipientsFromLogs(moduleAddress, String(campaignId), unexplained)
+      recipients.forEach((w) => paidWallets.add(w))
+    } catch (e) {
+      console.error('[nft-allocation] could not read who received the claimed NFTs:', e)
+      throw new AllocationError(
+        'We couldn’t read who has already received an NFT. Nothing was changed. Try again in a few minutes.',
+        { code: 'INCOMPLETE' },
+      )
+    }
+  }
+
+  const { toPay } = splitByClaimed(
+    qualifying,
+    qualifying.map((p) => paidWallets.has(p.address)),
   )
+  if (qualifying.length > 0 && toPay.length === 0) {
+    throw new AllocationError('Every wallet that qualifies already has its NFT, so there’s nobody left to pay.')
+  }
+  if (toPay.length > 0 && available.length === 0) {
+    throw new AllocationError('Every NFT in this campaign has already been claimed, so there’s nothing left to share.')
+  }
+
+  const tokenAddress = (available[0] ?? deposits[0]).tokenAddress
+  const { assigned, without } = assignNFTs(toPay, available)
+  const entries = assigned.map(({ wallet, item }) => ({
+    wallet: wallet.address.toLowerCase(),
+    standard: item.standard as 'ERC721' | 'ERC1155',
+    tokenId: item.tokenId,
+    amount: item.amount,
+    tasksCompleted: wallet.tasksCompleted,
+  }))
+  const unallocatedQualifyingWallets = without.map((p) => p.address.toLowerCase())
+
+  const tree =
+    entries.length === 0
+      ? emptyNFTList(tokenAddress)
+      : StandardMerkleTree.of(entries.map((e) => nftLeaf(e.wallet, tokenAddress, e)), NFT_LEAF)
   const treeJson = tree.dump()
 
   const latest = await prisma.merkleTree.findFirst({ where: { campaignId }, orderBy: { version: 'desc' } })
@@ -146,39 +185,30 @@ export async function proposeNFTAllocation(campaignId: number): Promise<Proposed
     data: { status: 'SUPERSEDED' },
   })
 
-  await prisma.$transaction(async (tx) => {
-    const created = await tx.merkleTree.create({
-      data: {
-        campaignId,
-        version,
-        root: tree.root,
-        token: tokenAddress,
-        totalAmount: String(entries.length),
-        policy: 'ONE_PER_WALLET_ROUND_ROBIN',
-        rewardKind: 'NFT',
-        treeJson: treeJson as object,
-        status: 'PROPOSED',
-        excludedForHumanity,
-        entries: {
-          create: entries.map((e, i) => ({
-            campaignId,
-            wallet: e.wallet,
-            amount: e.amount,
-            leafIndex: i,
-            tasksCompleted: e.tasksCompleted,
-            nftStandard: e.standard,
-            tokenId: e.tokenId,
-          })),
-        },
+  await prisma.merkleTree.create({
+    data: {
+      campaignId,
+      version,
+      root: tree.root,
+      token: tokenAddress,
+      totalAmount: String(entries.length),
+      policy: 'ONE_PER_WALLET_ROUND_ROBIN',
+      rewardKind: 'NFT',
+      treeJson: treeJson as object,
+      status: 'PROPOSED',
+      excludedForHumanity,
+      entries: {
+        create: entries.map((e, i) => ({
+          campaignId,
+          wallet: e.wallet,
+          amount: e.amount,
+          leafIndex: i,
+          tasksCompleted: e.tasksCompleted,
+          nftStandard: e.standard,
+          tokenId: e.tokenId,
+        })),
       },
-    })
-    // Mark the consumed deposits so a later re-proposal (without new deposits) doesn't hand
-    // the same item to a different wallet than a still-pending PROPOSED tree already promised.
-    await tx.nFTDeposit.updateMany({
-      where: { id: { in: deposits.slice(0, assignedCount).map((d) => d.id) } },
-      data: { allocated: true },
-    })
-    return created
+    },
   })
 
   return {
@@ -191,7 +221,33 @@ export async function proposeNFTAllocation(campaignId: number): Promise<Proposed
     entries,
     excludedForHumanity,
     unallocatedQualifyingWallets,
+    alreadyPaid: paidWallets.size,
   }
+}
+
+/** NFT counterpart of getAllocationClaimState (allocation.ts). */
+export async function getNFTAllocationClaimState(
+  tree: NonNullable<Awaited<ReturnType<typeof getLatestNFTAllocation>>>,
+): Promise<{ alreadyPaid: number; outdated: boolean }> {
+  const moduleAddress = await getPinnedNFTModule(String(tree.campaignId))
+  if (!moduleAddress) return { alreadyPaid: 0, outdated: false }
+  const paid = new Set((await findClaimedNFTEntries(moduleAddress, tree.campaignId)).map((e) => e.wallet))
+  const onList = new Set(tree.entries.map((e) => e.wallet))
+  let outdated = false
+  if (tree.status === 'PROPOSED') {
+    const held = await readNFTsHeld(
+      moduleAddress,
+      String(tree.campaignId),
+      tree.entries.map((e) => ({
+        tokenAddress: tree.token,
+        standard: e.nftStandard!,
+        tokenId: e.tokenId!,
+        amount: e.amount,
+      })),
+    )
+    outdated = held.includes(false) || tree.entries.some((e) => paid.has(e.wallet))
+  }
+  return { alreadyPaid: Array.from(paid).filter((w) => !onList.has(w)).length, outdated }
 }
 
 /** Latest NFT tree for a campaign (any status) — for the host-review screen. */
@@ -211,6 +267,7 @@ export async function getPublishedNFTAllocation(campaignId: number) {
   if (!onChain || !onChain.merkleRoot || onChain.merkleRoot === ZERO_ROOT) return null
   return prisma.merkleTree.findFirst({
     where: { campaignId, root: onChain.merkleRoot, rewardKind: 'NFT' },
+    orderBy: { version: 'desc' },
     include: { entries: true },
   })
 }
@@ -258,6 +315,7 @@ export async function getNFTAllocationProof(
   if (onChain && onChain.merkleRoot && onChain.merkleRoot !== ZERO_ROOT) {
     treeRow = await prisma.merkleTree.findFirst({
       where: { campaignId, root: onChain.merkleRoot, rewardKind: 'NFT' },
+      orderBy: { version: 'desc' },
     })
   }
   if (!treeRow) {
@@ -272,6 +330,20 @@ export async function getNFTAllocationProof(
     where: { merkleTreeId_wallet: { merkleTreeId: treeRow.id, wallet: lower } },
   })
   if (!entry) {
+    // A wallet that claimed from an earlier list isn't on a corrected one, and has its NFT.
+    const [earlier] = onChain ? await findClaimedNFTEntries(onChain.moduleAddress, campaignId, lower) : []
+    if (earlier) {
+      return {
+        wallet: lower,
+        standard: earlier.standard as 'ERC721' | 'ERC1155',
+        tokenAddress: earlier.tokenAddress,
+        tokenId: earlier.tokenId,
+        amount: earlier.amount,
+        proof: [],
+        claimableAt: null,
+        status: 'claimed',
+      }
+    }
     return {
       wallet: lower,
       standard: null,
@@ -295,13 +367,13 @@ export async function getNFTAllocationProof(
   if (isCurrentlyPublishedRoot && onChain) {
     // Same leaf the tree itself would produce for this entry — re-derived here (not read back
     // off the tree dump) so it's provably the byte-exact encoding NFTSettlementModule.sol hashes.
-    const leaf = tree.leafHash([
-      entry.wallet,
-      entry.nftStandard === 'ERC721' ? 0 : 1,
-      treeRow.token,
-      entry.tokenId,
-      entry.amount,
-    ] as never)
+    const leaf = tree.leafHash(
+      nftLeaf(entry.wallet, treeRow.token, {
+        standard: entry.nftStandard!,
+        tokenId: entry.tokenId!,
+        amount: entry.amount,
+      }) as never,
+    )
     const hasClaimed = await isNFTLeafClaimedOnChain(onChain.moduleAddress, String(campaignId), leaf)
     if (hasClaimed) {
       status = 'claimed'

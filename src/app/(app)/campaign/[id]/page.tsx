@@ -416,10 +416,18 @@ export default function CampaignDetailsPage() {
             address?.toLowerCase() === fetchedCampaign.host.toLowerCase()
 
           if (isHostForCampaign && fetchedCampaign.participants > 0) {
-            const addresses = await getCampaignParticipantAddresses(campaignId)
-            setParticipantAddresses(addresses)
-            const data = await getCampaignParticipants(fetchedCampaign)
-            setParticipants(data)
+            // Only the host's numbers need these; the rest of the page works without them.
+            try {
+              setParticipantAddresses(await getCampaignParticipantAddresses(campaignId))
+              setParticipants(await getCampaignParticipants(fetchedCampaign))
+            } catch (e) {
+              console.warn('Could not read the participants:', e)
+              toast({
+                variant: 'destructive',
+                title: 'Participants didn’t load',
+                description: 'The rest of the page works. Try again in a few minutes.',
+              })
+            }
           } else {
             setParticipantAddresses([])
             setParticipants([])
