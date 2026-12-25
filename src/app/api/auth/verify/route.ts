@@ -9,9 +9,11 @@ import {
   NONCE_COOKIE,
   SESSION_COOKIE,
   SESSION_TTL_SECONDS,
+  SIWE_ERROR_CODE_EXPIRED,
   SIWE_ERROR_WRONG_SITE,
   describeSiweDomain,
   isAllowedSiweDomain,
+  nonceFromCookie,
   siweAllowedDomains,
   siweFailureReason,
 } from '@/lib/siwe'
@@ -35,12 +37,10 @@ export async function POST(request: Request) {
   }
 
   const cookieStore = await cookies()
-  const expectedNonce = cookieStore.get(NONCE_COOKIE)?.value
+  // Null unless this server issued the nonce in the last 10 minutes (see siwe-nonce.ts).
+  const expectedNonce = nonceFromCookie(cookieStore.get(NONCE_COOKIE)?.value)
   if (!expectedNonce) {
-    return NextResponse.json(
-      { error: 'No active nonce — request a nonce first' },
-      { status: 400 },
-    )
+    return NextResponse.json({ error: SIWE_ERROR_CODE_EXPIRED }, { status: 401 })
   }
 
   const parsed = parseSiweMessage(message)
@@ -59,8 +59,8 @@ export async function POST(request: Request) {
   }
 
   // Validate the rest against what we expect: the issued nonce and time bounds. This is the
-  // CSRF + replay guard (single-use nonce below). `domain` is non-empty here — important,
-  // because viem skips its domain check entirely when handed a falsy one.
+  // CSRF + replay guard. `domain` and `expectedNonce` are non-empty here — important, because
+  // viem skips each check entirely when handed a falsy one.
   const now = new Date()
   const fieldsValid = validateSiweMessage({
     message: parsed,
@@ -101,7 +101,7 @@ export async function POST(request: Request) {
 
   const address = parsed.address.toLowerCase()
 
-  // Consume the nonce (single-use) before opening the session.
+  // Clear the nonce before opening the session, so the next sign-in needs a new one.
   cookieStore.delete(NONCE_COOKIE)
 
   // One wallet ⇄ one backend account. Off-chain accounts + humanity status attach here.
