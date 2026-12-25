@@ -107,4 +107,20 @@ test.describe('the last step of /create-campaign', () => {
     await expect(steps.getByRole('listitem').last()).toContainText('Save the image, descriptions and task settings (no transaction)')
     await expect(steps).not.toContainText(/sign a message/i)
   })
+
+  test('Continue to review only shows the review; Create campaign is what submits', async ({ page }) => {
+    await openState(page, 'rewards-locked')
+    await page.evaluate(() => {
+      const w = window as unknown as { submits: number }
+      w.submits = 0
+      document.addEventListener('submit', () => (w.submits += 1), true)
+    })
+    const submits = () => page.evaluate(() => (window as unknown as { submits: number }).submits)
+    await page.getByRole('button', { name: 'Continue to review' }).click()
+    const create = page.getByRole('button', { name: /^(Create campaign|Finish setup)$/ })
+    await expect(create).toBeVisible()
+    expect(await submits()).toBe(0)
+    await create.click()
+    expect(await submits()).toBe(1)
+  })
 })

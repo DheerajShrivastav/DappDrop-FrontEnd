@@ -1808,12 +1808,14 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                   ) : (
                     <span />
                   )}
+                  {/* Two buttons, not one that changes type: otherwise the click on Continue lands on
+                      the submit button and creates the campaign before the host has seen the review. */}
                   {step < 4 ? (
-                    <Button onClick={nextStep}>
+                    <Button key="continue" onClick={nextStep}>
                       Continue to {STEPS[step].name.toLowerCase()} <span aria-hidden="true">→</span>
                     </Button>
                   ) : (
-                    <Button type="submit" loading={isLoading}>
+                    <Button key="create" type="submit" loading={isLoading}>
                       {creationProgress || (campaignCreated ? 'Finish setup' : 'Create campaign')}
                     </Button>
                   )}
