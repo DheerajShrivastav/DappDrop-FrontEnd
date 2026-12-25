@@ -16,6 +16,7 @@ import NFTSettlementModule from './abi/NFTSettlementModule.json'
 import { addDays, endOfDay, differenceInSeconds } from 'date-fns'
 import { contractErrorMessage, contractErrorName } from './contract-errors'
 import { DEPLOYMENT_CHAIN } from './deployment-chain'
+import { rewardLock, type RewardLock } from './reward-lock'
 import { settlementOwedOnClose } from './close-guard'
 import {
   getGraphCampaigns,
@@ -1705,6 +1706,19 @@ export const becomeHost = async () => {
   }
 }
 
+/**
+ * Is a reward locked for this campaign, read straight from the chain: tokens through the
+ * settlement read, NFTs through the module the contract pins at the first deposit. Throws when a
+ * read fails, so a failed read is never taken for an answer.
+ */
+export const getRewardLockOnChain = async (campaignId: string): Promise<RewardLock> => {
+  const [settlement, nftModule] = await Promise.all([
+    getERC20SettlementOnChain(campaignId),
+    getPinnedNFTModule(campaignId),
+  ])
+  return rewardLock({ mode: 'UNSET', erc20EscrowedNet: settlement.escrowed.toString(), nftModule })
+}
+
 export const openCampaign = async (
   campaignId: string,
   toast: any,
@@ -1739,6 +1753,32 @@ export const openCampaign = async (
         variant: 'destructive',
       })
       throw new Error('Campaign is not in Draft status')
+    }
+
+    // A campaign only opens with its reward locked. Nothing is sent when there is none, or when
+    // the chain didn't answer.
+    let lock: RewardLock
+    try {
+      lock = await getRewardLockOnChain(campaignId)
+    } catch (readError) {
+      console.error(`Could not read the locked reward of campaign ${campaignId}:`, readError)
+      lock = 'unknown'
+    }
+    if (lock === 'unknown') {
+      toast({
+        title: 'Couldn’t check the reward',
+        description: 'We couldn’t read what’s locked for this campaign, so nothing was sent. Try again in a moment.',
+        variant: 'destructive',
+      })
+      throw new Error('Cannot open campaign: the locked reward could not be read')
+    }
+    if (lock === 'none') {
+      toast({
+        title: 'No reward locked',
+        description: 'A reward must be locked before this campaign can open. Nothing was sent. If you just locked one, wait a moment and try again.',
+        variant: 'destructive',
+      })
+      throw new Error('Cannot open campaign: no reward is locked')
     }
 
     try {
