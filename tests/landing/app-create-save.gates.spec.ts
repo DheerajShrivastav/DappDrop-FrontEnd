@@ -16,8 +16,10 @@ async function openState(page: Page, state: string) {
   await page.evaluate(() => document.fonts.ready)
 }
 
-test.describe('the last step of /create-campaign', () => {
+test.describe('the last step of /create-campaign (dev server)', () => {
   test.skip(!DEV, 'set GATES_DEV_URL to a dev server to gate the wallet-only wizard states')
+  // The first page load waits for the dev server to compile the route.
+  test.describe.configure({ timeout: 180_000 })
 
   test('not saved: full-page axe 0, no horizontal scroll and a 44 px button, both themes, 390 and 1440 px', async ({ page }) => {
     await openState(page, 'created-not-saved')
