@@ -14,9 +14,10 @@ import Web3Campaigns from './abi/Web3Campaigns.json'
 import OnChainRewardModule from './abi/OnChainRewardModule.json'
 import NFTSettlementModule from './abi/NFTSettlementModule.json'
 import { addDays, endOfDay, differenceInSeconds } from 'date-fns'
-import { contractErrorMessage, contractErrorName } from './contract-errors'
+import { contractErrorMessage, contractErrorName, describeContractError } from './contract-errors'
 import { DEPLOYMENT_CHAIN } from './deployment-chain'
 import { rewardLock, type RewardLock } from './reward-lock'
+import { takeBackBatches, type HeldNFT, type TakeBackFacts, type TakeBackNFTsResult } from './take-back'
 import { settlementOwedOnClose } from './close-guard'
 import {
   getGraphCampaigns,
@@ -46,6 +47,7 @@ const PARTICIPANT_DETAIL_CACHE_TTL_MS = 30 * 1000
 const PARTICIPATION_CACHE_TTL_MS = 30 * 1000
 const MAX_LOG_RANGE_FALLBACK = 2000
 const PARTICIPANT_QUERY_CONCURRENCY = 3
+const NFT_READ_CONCURRENCY = 10
 const PAUSED_CACHE_TTL_MS = 30 * 1000
 const HOST_ROLE_CACHE_TTL_MS = 30 * 1000
 
@@ -181,6 +183,9 @@ const runWithConcurrency = async <T, R>(
   return results
 }
 
+// CampaignStatus, by its on-chain number.
+const CAMPAIGN_STATUSES = ['Draft', 'Open', 'Ended', 'Closed', 'Cancelled'] as const
+
 const mapContractDataToCampaign = (
   contractData: any,
   id: number,
@@ -192,8 +197,6 @@ const mapContractDataToCampaign = (
     rewardName?: string | null
   },
 ): Campaign => {
-  const statusMap = ['Draft', 'Open', 'Ended', 'Closed', 'Cancelled']
-
   // v0.6.0: on-chain task type is an advisory uint8; the app type is resolved through the
   // canonical taxonomy (docs/DECISIONS_v0.6.0.md Decision 2). DISCORD_JOIN is shared by
   // Discord and Telegram — the platform discriminator comes from off-chain metadata, which
@@ -214,7 +217,7 @@ const mapContractDataToCampaign = (
   let endDate = new Date(Number(contractData.endTime) * 1000)
 
   const contractStatus = Number(contractData.status)
-  const mappedStatus = statusMap[contractStatus]
+  const mappedStatus = CAMPAIGN_STATUSES[contractStatus]
 
   console.log('Campaign status mapping:', {
     campaignId: id,
@@ -232,12 +235,7 @@ const mapContractDataToCampaign = (
     longDescription: longDescription,
     startDate,
     endDate,
-    status: statusMap[Number(contractData.status)] as
-      | 'Draft'
-      | 'Open'
-      | 'Ended'
-      | 'Closed'
-      | 'Cancelled',
+    status: mappedStatus,
     participants: Number(contractData.totalParticipants),
     host: contractData.host,
     tasks: contractData.tasks.map((task: any, index: number) => {
@@ -1339,6 +1337,188 @@ export const claimNFTReward = async (
     console.error('Error claiming NFT reward:', error)
     throw error
   }
+}
+
+// ---------------------------------------------------------------------------
+// Take back what's left (withdrawUnclaimedERC20 / ERC721 / ERC1155)
+// ---------------------------------------------------------------------------
+
+const NFT_TRANSFER_EVENTS = new ethers.Interface([
+  'event Transfer(address indexed from, address indexed to, uint256 indexed tokenId)',
+  'event TransferSingle(address indexed operator, address indexed from, address indexed to, uint256 id, uint256 value)',
+  'event TransferBatch(address indexed operator, address indexed from, address indexed to, uint256[] ids, uint256[] values)',
+])
+
+type DepositedNFT = Pick<HeldNFT, 'standard' | 'token' | 'tokenId'>
+
+/**
+ * The token IDs a campaign received, from the chain alone: its NFTRewardsDeposited events, then
+ * the transfers into the contract in those same transactions (the event only carries a count).
+ * Throws when this provider can't answer in full: an RPC that limits log ranges, a missing
+ * receipt, or fewer transfers than the event counted.
+ */
+const readNFTDepositsFromLogs = async (campaignId: string, reader: ethers.Provider): Promise<DepositedNFT[]> => {
+  const c = getEntrypointContract(reader)
+  const logs = await c.queryFilter(c.filters.NFTRewardsDeposited(campaignId), config.addresses.deployBlock, 'latest')
+  // Only called for a campaign with a pinned module, so there was at least one deposit.
+  if (logs.length === 0) throw new Error('No NFT deposit events returned.')
+  const entrypoint = config.addresses.entrypoint.toLowerCase()
+  const perLog = await runWithConcurrency(logs, PARTICIPANT_QUERY_CONCURRENCY, async (log) => {
+    const args = c.interface.parseLog(log)!.args
+    const token: string = args.token
+    const standard = Number(args.standard) === NFTStandardValue.ERC1155 ? 'ERC1155' : 'ERC721'
+    const receipt = await reader.getTransactionReceipt(log.transactionHash)
+    const ids = (receipt?.logs ?? []).flatMap((l) => {
+      if (l.address.toLowerCase() !== token.toLowerCase()) return []
+      let t: ethers.LogDescription | null = null
+      try {
+        t = NFT_TRANSFER_EVENTS.parseLog(l)
+      } catch {
+        return []
+      }
+      if (!t || String(t.args.to).toLowerCase() !== entrypoint) return []
+      if (t.name === 'Transfer') return [t.args.tokenId]
+      return t.name === 'TransferSingle' ? [t.args.id] : Array.from(t.args.ids as bigint[])
+    })
+    if (ids.length < Number(args.count)) throw new Error('Not every deposited NFT was found in its transaction.')
+    return ids.map((id): DepositedNFT => ({ standard, token, tokenId: String(id) }))
+  })
+  return perLog.flat()
+}
+
+/** The same list from our own records, saved when the host deposited. Null when they don't load. */
+const fetchRecordedNFTDeposits = async (campaignId: string): Promise<DepositedNFT[] | null> => {
+  if (typeof window === 'undefined') return null
+  try {
+    const res = await fetch(`/api/campaigns/${campaignId}/nft-deposits`)
+    if (!res.ok) return null
+    return (await res.json()).items ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The NFTs the contract still holds for a campaign. Which IDs were deposited comes from the
+ * chain's events (our RPC, then the wallet's), or from our records when neither can search that
+ * far back (`complete: false`). Whether each one is still there is always read from the campaign's
+ * module. Throws when that can't be answered.
+ */
+const readHeldNFTs = async (campaignId: string, moduleAddress: string): Promise<{ items: HeldNFT[]; complete: boolean }> => {
+  const readRunner = getEntrypointReadContract().runner as ethers.Provider
+  let deposits: DepositedNFT[] | null = null
+  let complete = true
+  try {
+    deposits = await readNFTDepositsFromLogs(campaignId, readRunner)
+  } catch (e) {
+    console.warn(`NFT deposit events for campaign ${campaignId} not read from the RPC:`, e)
+    try {
+      if (provider && Number((await provider.getNetwork()).chainId) === config.chainId) {
+        deposits = await readNFTDepositsFromLogs(campaignId, provider)
+      }
+    } catch (e2) {
+      console.warn(`NFT deposit events for campaign ${campaignId} not read from the wallet:`, e2)
+    }
+  }
+  if (!deposits) {
+    complete = false
+    deposits = await fetchRecordedNFTDeposits(campaignId)
+    if (!deposits?.length) throw new Error('The NFTs deposited for this campaign could not be listed.')
+  }
+
+  const unique = [...new Map(deposits.map((d) => [`${d.standard}:${d.token.toLowerCase()}:${d.tokenId}`, d])).values()]
+  const nftModule = getNFTSettlementModuleContract(moduleAddress, readRunner)
+  const held = await runWithConcurrency(unique, NFT_READ_CONCURRENCY, async (d): Promise<HeldNFT | null> => {
+    if (d.standard === 'ERC721') {
+      return (await nftModule.isERC721Escrowed(campaignId, d.token, d.tokenId)) ? { ...d, amount: '1' } : null
+    }
+    const amount: bigint = await nftModule.getERC1155Escrowed(campaignId, d.token, d.tokenId)
+    return amount > BigInt(0) ? { ...d, amount: amount.toString() } : null
+  })
+  return { items: held.filter((x): x is HeldNFT => x !== null), complete }
+}
+
+/**
+ * Everything the host's "Take back what's left" step needs, read from the chain in one go.
+ * Throws when a read fails: the page then says it couldn't check, not that nothing is left.
+ */
+export const getTakeBackFacts = async (campaignId: string): Promise<TakeBackFacts> => {
+  const [data, erc20, moduleAddress, chainTime] = await Promise.all([
+    getEntrypointReadContract().getCampaign(campaignId),
+    getERC20SettlementOnChain(campaignId),
+    getPinnedNFTModule(campaignId),
+    getLatestBlockTimestamp(),
+  ])
+  const readAt = Date.now()
+  const [tokenInfo, nfts] = await Promise.all([
+    erc20.escrowed > BigInt(0) ? getERC20TokenInfo(erc20.token) : null,
+    moduleAddress ? readHeldNFTs(campaignId, moduleAddress) : null,
+  ])
+  return {
+    status: CAMPAIGN_STATUSES[Number(data.status)],
+    closedAt: erc20.closedAt,
+    chainTime,
+    readAt,
+    tokens:
+      erc20.escrowed > BigInt(0)
+        ? {
+            left: erc20.swept ? BigInt(0) : erc20.escrowed - erc20.distributed,
+            decimals: tokenInfo?.decimals ?? null,
+            symbol: tokenInfo?.symbol ?? null,
+          }
+        : null,
+    nfts,
+  }
+}
+
+/** Host-only withdrawUnclaimedERC20: everything unclaimed goes back to the host. Errors propagate
+ * for the caller to map. `amount` is what the contract says it sent. */
+export const takeBackERC20 = async (campaignId: string): Promise<{ txHash: string; amount: bigint }> => {
+  if (!contract) throw new Error('Contract not initialized')
+  const signer = await getSigner()
+  const c = contract.connect(signer) as Contract
+  const tx = await c.withdrawUnclaimedERC20(campaignId)
+  const receipt: ethers.TransactionReceipt = await tx.wait()
+  const swept = receipt.logs.map((l) => c.interface.parseLog(l)).find((e) => e?.name === 'UnclaimedERC20Swept')
+  return { txHash: receipt.hash, amount: swept ? swept.args.amount : BigInt(0) }
+}
+
+/**
+ * Host-only withdrawUnclaimedERC721 / ERC1155 on the campaign's PINNED module, for everything the
+ * contract still holds (read again first, so an NFT claimed a moment ago isn't asked for). One
+ * transaction per collection, 100 IDs each. A refused transaction doesn't stop the others; a
+ * cancel in the wallet or a network failure does. The result says what came back and what didn't.
+ */
+export const takeBackNFTs = async (campaignId: string): Promise<TakeBackNFTsResult> => {
+  const moduleAddress = await getPinnedNFTModule(campaignId)
+  if (!moduleAddress) return { returned: [], txHashes: [], left: [] }
+  const { items } = await readHeldNFTs(campaignId, moduleAddress)
+  const c = getNFTSettlementModuleContract(moduleAddress, await getSigner())
+  const result: TakeBackNFTsResult = { returned: [], txHashes: [], left: [] }
+  let stopped = false
+  for (const batch of takeBackBatches(items)) {
+    if (stopped) {
+      result.left.push(...batch)
+      continue
+    }
+    const { standard, token } = batch[0]
+    const ids = batch.map((it) => it.tokenId)
+    try {
+      const tx =
+        standard === 'ERC721'
+          ? await c.withdrawUnclaimedERC721(campaignId, token, ids)
+          : await c.withdrawUnclaimedERC1155(campaignId, token, ids, batch.map((it) => it.amount))
+      const receipt = await tx.wait()
+      result.txHashes.push(receipt.hash)
+      result.returned.push(...batch)
+    } catch (error) {
+      console.error(`Error taking back NFTs of campaign ${campaignId}:`, error)
+      result.left.push(...batch)
+      result.error ??= error
+      stopped = describeContractError(error).kind !== 'revert'
+    }
+  }
+  return result
 }
 
 /**

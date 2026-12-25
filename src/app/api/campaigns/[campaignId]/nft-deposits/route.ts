@@ -68,3 +68,31 @@ export async function POST(
     return NextResponse.json({ error: 'Failed to record NFT deposit' }, { status: 500 })
   }
 }
+
+/**
+ * GET /api/campaigns/:campaignId/nft-deposits — the deposited NFTs on record. Public: every item
+ * is already visible on-chain. Used by "Take back what's left" when the RPC can't search the
+ * deposit events; which of them are still held is always checked on-chain.
+ */
+export async function GET(
+  _request: Request,
+  { params }: { params: Promise<{ campaignId: string }> },
+) {
+  const campaignId = parseInt((await params).campaignId, 10)
+  if (isNaN(campaignId)) {
+    return NextResponse.json({ error: 'Invalid campaignId' }, { status: 400 })
+  }
+  try {
+    const rows = await prisma.nFTDeposit.findMany({
+      where: { campaignId },
+      select: { standard: true, tokenAddress: true, tokenId: true },
+      orderBy: { createdAt: 'asc' },
+    })
+    return NextResponse.json({
+      items: rows.map((r) => ({ standard: r.standard, token: r.tokenAddress, tokenId: r.tokenId })),
+    })
+  } catch (e) {
+    console.error('[nft-deposits] read error:', e)
+    return NextResponse.json({ error: 'Failed to read NFT deposits' }, { status: 500 })
+  }
+}
