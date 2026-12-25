@@ -10,8 +10,9 @@ export default defineConfig({
   testDir: 'tests/landing',
   // claims-denylist.spec.ts is a node:test file (npm run test:claims); only the gates run here.
   testMatch: /gates\.spec\.ts$/,
-  fullyParallel: false,
-  workers: 1,
+  // Every test opens its own page and shares nothing, so they can run side by side.
+  fullyParallel: true,
+  workers: process.env.CI ? 4 : 3,
   reporter: [['list']],
   use: {
     baseURL: `http://localhost:${PORT}`,

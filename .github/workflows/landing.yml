@@ -14,44 +14,69 @@ on:
       - 'lighthouserc.json'
       - 'playwright.config.ts'
       - '.github/workflows/landing.yml'
+      - '.github/actions/**'
   push:
     branches: [master]
 
 permissions:
   contents: read
 
+env:
+  # Build-only placeholders: no secrets are needed to build or test the landing page.
+  DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci
+  NEXTAUTH_URL: http://localhost:3100
+  NEXTAUTH_SECRET: ci-placeholder-not-a-secret
+  NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID: '00000000000000000000000000000000'
+  # On, as on the live site, so the gates see what its SDK does to a page.
+  NEXT_PUBLIC_HUMANITY_CLIENT_ID: ci-placeholder
+  NEXT_PUBLIC_HUMANITY_REDIRECT_URI: http://localhost:3100/humanity-callback
+  NEXT_TELEMETRY_DISABLED: '1'
+
+# Three jobs side by side; the slowest one is the wait. `gates` and `lighthouse` each build the
+# site: passing one build between jobs takes longer than building it twice.
 jobs:
-  gates:
+  checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    env:
-      # Build-only placeholders: no secrets are needed to build or test the landing page.
-      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci
-      NEXTAUTH_URL: http://localhost:3100
-      NEXTAUTH_SECRET: ci-placeholder-not-a-secret
-      NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID: '00000000000000000000000000000000'
-      # On, as on the live site, so the gates see what its SDK does to a page.
-      NEXT_PUBLIC_HUMANITY_CLIENT_ID: ci-placeholder
-      NEXT_PUBLIC_HUMANITY_REDIRECT_URI: http://localhost:3100/humanity-callback
-      NEXT_TELEMETRY_DISABLED: '1'
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/setup
       - run: npm run typecheck
       - run: npm run test:unit
       - run: npm run check:contrast
       - run: npm run check:imports
+
+  gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - uses: actions/cache@v4
+        with:
+          path: .next/cache
+          key: next-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-${{ github.sha }}
+          restore-keys: next-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-
       - run: npm run build
       - name: Claims denylist (QW-01)
         run: npm run test:claims
       - name: Bundle, static and no-wallet-code gates
         run: npm run check:bundle
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps --only-shell chromium
       - name: Playwright gates (overflow, height, DOM, motion, keyboard, axe)
         run: npm run test:gates
+
+  lighthouse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - uses: actions/cache/restore@v4
+        with:
+          path: .next/cache
+          key: next-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-${{ github.sha }}
+          restore-keys: next-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-
+      - run: npm run build
       - name: Lighthouse CI (mobile, median of 5)
         run: npx --yes @lhci/cli@0.15.1 autorun
