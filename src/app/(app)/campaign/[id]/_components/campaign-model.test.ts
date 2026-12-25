@@ -194,4 +194,5 @@ test('take back: dated while it waits, then a thing to do, then done', () => {
   const done = planAt(closed(31), 'none')
   assert.equal(done.currentIndex, null)
   assert.match(step(done, 'reclaim').detail, /Nothing is left/)
+  assert.equal(step(done, 'created').detail, 'The reward was held in escrow by the contract.')
 })

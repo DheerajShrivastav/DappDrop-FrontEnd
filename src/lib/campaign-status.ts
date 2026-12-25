@@ -93,7 +93,7 @@ export { settlementOwedOnClose } from './close-guard'
 // Only a token cancel refunds the host in the same transaction (reward-lock.ts).
 const CANCELLED: Record<CancelOutcome, Pick<CampaignStatusInfo, 'label' | 'detail'>> = {
   tokens_refunded: { label: 'Cancelled · refunded', detail: 'This campaign was cancelled and its reward went back to the host.' },
-  nfts_to_take_back: { label: 'Cancelled', detail: 'This campaign was cancelled, so its NFTs can’t be claimed. The host can take them back.' },
+  nfts_to_take_back: { label: 'Cancelled', detail: 'This campaign was cancelled, so its NFTs can’t be claimed. Only the host can take them out of the contract.' },
   nothing_locked: { label: 'Cancelled', detail: 'This campaign was cancelled. No reward was locked.' },
   unknown: { label: 'Cancelled', detail: 'This campaign was cancelled.' },
 }

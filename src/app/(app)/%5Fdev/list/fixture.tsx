@@ -106,12 +106,26 @@ function hostExamples(now: number): Campaign[] {
   ]
 }
 
+/** `state=no-reward`: campaigns with nothing locked, and the take-back rows on the dashboard. */
+function noRewardExamples(now: number): Campaign[] {
+  const at = (ms: number) => new Date(now + ms)
+  const [first, second, , , badge] = examples(now)
+  const none: Campaign['settlement'] = { mode: 'UNSET', erc20EscrowedNet: '0' }
+  return [
+    { ...first, id: '301', title: 'Example: Open without a reward', host: ME, settlement: none },
+    { ...first, id: '302', title: 'Example: Ended without a reward', host: ME, status: 'Ended', startDate: at(-9 * D), endDate: at(-2 * D), settlement: none },
+    { ...first, id: '303', title: 'Example: Draft without a reward', host: ME, status: 'Draft', participants: 0, startDate: at(2 * D), endDate: at(9 * D), settlement: none },
+    { ...second, id: '304', title: 'Example: Closed, 30 days over', host: ME, status: 'Closed', startDate: at(-50 * D), endDate: at(-40 * D), settlement: { mode: 'MERKLE_ERC20', erc20EscrowedNet: '1000', erc20MerkleRoot: ROOT, erc20RootPublishedAt: at(-38 * D), closedAt: at(-31 * D) } },
+    { ...badge, id: '305', title: 'Example: Cancelled badge drop', host: ME, status: 'Cancelled', participants: 0, settlement: { mode: 'NFT', nftModule: ME } },
+  ]
+}
+
 const tag = <Chip variant="example">Example data</Chip>
 
 /**
  * States: campaigns → loaded (default; the wallet joined two and has a reward), anon (no wallet),
- * loading, error, empty (nothing live; the test runs hidden). dashboard → host (default), calm
- * (nothing needs the host; analytics unavailable), checking, disconnected, not-host, empty, error.
+ * loading, error, empty (nothing live; the test runs hidden), no-reward. dashboard → host (default), calm
+ * (nothing needs the host; analytics unavailable), checking, disconnected, not-host, empty, error, no-reward.
  */
 export function ListFixture({ view, state }: { view: 'campaigns' | 'dashboard'; state: string }) {
   // Times are relative to now: render after mount so the server and client agree.
@@ -121,7 +135,7 @@ export function ListFixture({ view, state }: { view: 'campaigns' | 'dashboard'; 
   const clock = new Date(now)
 
   if (view === 'campaigns') {
-    const all = examples(now)
+    const all = state === 'no-reward' ? noRewardExamples(now).slice(0, 2) : examples(now)
     const hiddenRuns = all.slice(4).map((c, i) => ({ ...c, id: `9${i}`, title: `Example: internal test run ${i + 1}` }))
     if (state === 'loading') return <CampaignsView listed={[]} hidden={[]} loading now={clock} headerTag={tag} />
     if (state === 'error')
@@ -145,7 +159,7 @@ export function ListFixture({ view, state }: { view: 'campaigns' | 'dashboard'; 
   const gate = gates[state] ?? 'host'
   const overview: OverviewStats = state === 'calm' ? { status: 'error' } : { status: 'ok', sponsoredClaims: 7, humanityExcluded: 2 }
   const hostList = hostExamples(now)
-  const campaigns = state === 'empty' || state === 'error' ? [] : state === 'calm' ? [hostList[1]] : hostList
+  const campaigns = state === 'empty' || state === 'error' ? [] : state === 'calm' ? [hostList[1]] : state === 'no-reward' ? noRewardExamples(now) : hostList
   return (
     <DashboardView
       gate={gate}

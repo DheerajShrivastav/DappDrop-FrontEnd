@@ -206,7 +206,9 @@ export function hostPlan(
         ? 'We couldn’t check what’s locked for this campaign. Refresh the page to try again.'
         : s === 'draft'
           ? 'The campaign and its reward are set up as a draft.'
-          : 'The reward is held in escrow by the contract.',
+          : s === 'swept' || left === 'none'
+            ? 'The reward was held in escrow by the contract.'
+            : 'The reward is held in escrow by the contract.',
     opened:
       s === 'draft'
         ? nothingLocked
