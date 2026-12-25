@@ -1,6 +1,6 @@
 // src/app/api/verify-humanity/route.ts
 import { after, NextResponse } from 'next/server'
-import { attestAndRespond } from '@/lib/attest-response'
+import { attestAndRespond, recordingDeadline } from '@/lib/attest-response'
 import { DEFAULT_PRESET, extraPresets, getPresetConfig, isValidPreset } from '@/lib/humanity-presets'
 import { checkHumanity, isUserVerified, type HumanityRefusal } from '@/lib/humanity-service'
 import { autoAttestHumanityTasksForWallet } from '@/lib/humanity-tiered-attest'
@@ -67,6 +67,7 @@ function parseId(value: unknown): number {
  * result, in the same shape as POST /api/verify-task).
  */
 export async function POST(request: Request) {
+  const until = recordingDeadline()
   const session = await requireSessionWallet()
   if ('response' in session) return session.response
   const { wallet } = session
@@ -115,7 +116,7 @@ export async function POST(request: Request) {
       )
     }
 
-    const recorded = task && (await recordTask(task, wallet, extras))
+    const recorded = task && (await recordTask(task, wallet, extras, until))
     // Campaigns joined earlier don't hold up the answer.
     after(async () => {
       const others = await autoAttestHumanityTasksForWallet(wallet, task)
@@ -136,17 +137,23 @@ export async function POST(request: Request) {
 }
 
 /** Record the named task for this wallet, unless the chain already has it. */
-async function recordTask(task: { campaignId: number; taskIndex: number }, wallet: string, extras: string[]) {
+async function recordTask(
+  task: { campaignId: number; taskIndex: number },
+  wallet: string,
+  extras: string[],
+  until: number,
+) {
   if (await hasCompletedTaskOnChain(task.campaignId, wallet, task.taskIndex)) {
     return { success: true, verified: true, message: 'This task is already recorded.' }
   }
-  const response = await attestAndRespond(task.campaignId, task.taskIndex, wallet, {
+  const evidence = {
     taskType: 'HUMANITY_VERIFICATION',
     platform: 'humanity',
     isHuman: true,
     presets: [DEFAULT_PRESET, ...extras],
     checkedAt: new Date().toISOString(),
-  })
+  }
+  const response = await attestAndRespond(task.campaignId, task.taskIndex, wallet, evidence, until)
   return response.json()
 }
 
