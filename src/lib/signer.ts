@@ -1,14 +1,13 @@
 import 'server-only'
 
 import { ethers } from 'ethers'
-import { Prisma } from '@prisma/client'
+import type { Prisma } from '@prisma/client'
 import config from '@/app/config'
-import { prisma } from './prisma'
-import { campaignNotRunningReason } from './attestation-rules'
-import { contractErrorName } from './contract-errors'
+import { enqueue, findRecord, handOver, waitForRecord, type Attestation } from './attestation-queue'
+import { campaignNotRunningReason, participantCanSend, planRequest } from './attestation-rules'
+import { contractErrorMessage, contractErrorName } from './contract-errors'
 import { OnChainTaskType } from './task-types'
-import { getEntrypointContract, getEntrypointReadContract } from './web3-service'
-import { classifyAttestationConflict } from './signer-conflict'
+import { getEntrypointContract } from './web3-service'
 
 /**
  * EIP-712 attestation signer service (PRD BR-V*). The single, server-only place that holds
@@ -21,8 +20,9 @@ import { classifyAttestationConflict } from './signer-conflict'
  *   for a KMS signing call is a change to that one function, not a rewrite (Decision 1).
  * - The key, the raw signature bytes, and the message digest are NEVER logged or persisted.
  *   The audit log (AttestationRecord) stores who/what/when/evidence + signer ADDRESS only.
- * - The signature IS returned to the caller so a self-submit fallback works if the backend
- *   submitter is down/unfunded (BR-V3) — backend submission is never the only path.
+ * - Tasks are recorded by us, in batches (attestation-queue.ts). The signature is returned to
+ *   the caller only when we can't pay for the transaction (no funds, daily limit), so the
+ *   participant can record the task from their own wallet instead (BR-V3).
  * - HOLD tasks (ONCHAIN_HOLD_ERC20/721) are rejected fast: the contract would revert
  *   TaskNotVerifiableByHost, but we never let that call reach the chain.
  *
@@ -53,7 +53,8 @@ export const ATTESTATION_TYPEHASH_STRING =
   'TaskAttestation(uint256 campaignId,address participant,uint256 taskIndex,bool completed,uint256 version,uint256 deadline)'
 
 const DEADLINE_SECONDS = 60 * 60 // <= 1h shelf life for a stolen attestation (BR-V2)
-const SIGN_COOLDOWN_MS = 5_000 // per-wallet abuse throttle (BR-V5)
+const RPC_TIMEOUT_MS = 8_000 // so one slow answer can't use up a request's time
+const DEFAULT_WAIT_MS = 30_000 // for callers that don't say how long they can wait
 
 export function attestationDomain(): ethers.TypedDataDomain {
   return {
@@ -82,13 +83,13 @@ export class SignerRejectedError extends Error {
 }
 export class SignerRateLimitedError extends Error {
   constructor() {
-    super('Too many attestation requests for this wallet — try again shortly')
+    super('You just checked this task. Wait a few seconds, then try again.')
     this.name = 'SignerRateLimitedError'
   }
 }
 export class SignerConcurrentRequestError extends Error {
   constructor() {
-    super('Another verification for this task is already in progress — try again in a moment')
+    super('This task changed while it was being recorded. Check it again.')
     this.name = 'SignerConcurrentRequestError'
   }
 }
@@ -117,8 +118,16 @@ function loadSubmitterWallet(provider: ethers.Provider): ethers.Wallet {
   return new ethers.Wallet(pk, provider)
 }
 
-function readProvider(): ethers.JsonRpcProvider {
-  return new ethers.JsonRpcProvider(config.rpcUrl)
+let provider: ethers.JsonRpcProvider | undefined
+
+function chainProvider(): ethers.JsonRpcProvider {
+  if (!provider) {
+    const request = new ethers.FetchRequest(config.rpcUrl)
+    request.timeout = RPC_TIMEOUT_MS
+    const network = ethers.Network.from(config.chainId)
+    provider = new ethers.JsonRpcProvider(request, network, { staticNetwork: network })
+  }
+  return provider
 }
 
 /** The signer's public address (safe to expose/log — it is NOT the key). */
@@ -139,21 +148,27 @@ export type AttestationResult = {
   participant: string
   completed: boolean
   version: number
-  deadline?: number // unix seconds; set together with `signature`
-  signature?: string // returned for self-submit fallback; never logged/persisted
-  submitted: boolean // true = recorded on-chain
+  /** Recorded on-chain, by us or already. */
+  submitted: boolean
   txHash?: string
-  submitError?: string
+  /** Stored, and still waiting to be recorded. Calling again picks it up where it is. */
+  pending?: boolean
+  /** Why it isn't recorded, when there is a reason (attestation-queue.ts). */
+  reason?: string
+  /** Set only when the participant has to send it themselves; never logged or persisted. */
+  signature?: string
+  deadline?: number // unix seconds; goes with `signature`
 }
 
 /**
- * Verify-passed → attest. A task the chain already has as done is answered as recorded, with
- * nothing signed or sent. Otherwise the campaign must be running; then this signs the
- * next-version attestation, records an audit row, and best-effort submits it (returning the
- * signature either way so the client can self-submit).
+ * Verify-passed → recorded on-chain. A task the chain already has as done is answered as
+ * recorded, with nothing signed or sent. Otherwise the campaign must be running; then the
+ * request joins the sending queue and waits, until `until` at the latest, for a transaction we
+ * pay for. A request that was accepted in time is still sent after the campaign's end.
  *
- * @throws SignerRejectedError for HOLD task types and campaigns that aren't running,
- *         SignerRateLimitedError, SignerNotConfiguredError
+ * @throws SignerRejectedError when it can't be recorded (hold tasks, campaign not running,
+ *         refused by the contract), SignerRateLimitedError, SignerConcurrentRequestError,
+ *         SignerNotConfiguredError
  */
 export async function attestTaskCompletion(params: {
   campaignId: number
@@ -161,8 +176,11 @@ export async function attestTaskCompletion(params: {
   taskIndex: number
   completed?: boolean
   evidence: AttestationEvidence
+  /** When to stop waiting, epoch ms. */
+  until?: number
 }): Promise<AttestationResult> {
-  const completed = params.completed ?? true
+  const { campaignId, taskIndex, completed = true } = params
+  const until = params.until ?? Date.now() + DEFAULT_WAIT_MS
 
   // Validate + checksum the participant address up front.
   let participant: string
@@ -172,7 +190,7 @@ export async function attestTaskCompletion(params: {
     throw new SignerRejectedError('Invalid participant address')
   }
 
-  const entrypoint = getEntrypointReadContract()
+  const entrypoint = getEntrypointContract(chainProvider())
 
   // 1. Read the campaign and this wallet's state from the chain (never from the caller), before
   //    anything is signed or paid for.
@@ -186,15 +204,15 @@ export async function attestTaskCompletion(params: {
   let currentVersion: bigint
   try {
     ;[campaign, alreadyRecorded, currentVersion] = await Promise.all([
-      entrypoint.getCampaign(params.campaignId),
-      entrypoint.hasCompletedTask(params.campaignId, participant, params.taskIndex),
-      entrypoint.getTaskAttestationVersion(params.campaignId, participant, params.taskIndex),
+      entrypoint.getCampaign(campaignId),
+      entrypoint.hasCompletedTask(campaignId, participant, taskIndex),
+      entrypoint.getTaskAttestationVersion(campaignId, participant, taskIndex),
     ])
   } catch (e) {
-    if (contractErrorName(e)) throw new SignerRejectedError('This campaign could not be found on-chain.')
+    if (contractErrorName(e)) throw new SignerRejectedError(contractErrorMessage(e))
     throw e
   }
-  const task = campaign.tasks[params.taskIndex]
+  const task = campaign.tasks[taskIndex]
   if (!task) throw new SignerRejectedError('This task doesn’t exist in this campaign.')
 
   // HOLD tasks: the contract self-verifies these via completeTask and rejects the signature
@@ -209,221 +227,79 @@ export async function attestTaskCompletion(params: {
     )
   }
 
+  // 2. Target the current on-chain version + 1 (the replay/update guard, BR-V2).
+  const request = { campaignId, taskIndex, participant, completed, version: Number(currentVersion) + 1 }
   if (alreadyRecorded === completed) {
-    return {
-      attested: true,
-      campaignId: params.campaignId,
-      taskIndex: params.taskIndex,
-      participant,
-      completed,
-      version: Number(currentVersion),
-      submitted: true,
-    }
+    return { attested: true, ...request, version: Number(currentVersion), submitted: true }
   }
 
-  const notRunning = campaignNotRunningReason(
-    {
-      status: Number(campaign.status),
-      startTime: Number(campaign.startTime),
-      endTime: Number(campaign.endTime),
-    },
-    Math.floor(Date.now() / 1000),
-  )
-  if (notRunning) throw new SignerRejectedError(notRunning)
-
-  // 2. Per-wallet rate limit (BR-V5).
-  // Scoped to THIS (campaign, task, wallet) — not the wallet globally, so completing one
-  // task never throttles an unrelated task/campaign for the same participant.
-  const recent = await prisma.attestationRecord.findFirst({
-    where: {
-      participant: participant.toLowerCase(),
-      campaignId: params.campaignId,
-      taskIndex: params.taskIndex,
-    },
-    orderBy: { createdAt: 'desc' },
-    select: { createdAt: true },
-  })
-  if (recent && Date.now() - recent.createdAt.getTime() < SIGN_COOLDOWN_MS) {
-    throw new SignerRateLimitedError()
-  }
-
-  // 3. Target the current on-chain version + 1 (the replay/update guard, BR-V2).
-  const nextVersion = currentVersion + BigInt(1)
-  const deadline = Math.floor(Date.now() / 1000) + DEADLINE_SECONDS
-
-  // 4. Sign (offline). The digest/signature are never logged.
+  // 3. Store it, or pick up the record that is already there for this task and wallet.
   const wallet = loadSigningWallet()
-  const value = {
-    campaignId: BigInt(params.campaignId),
-    participant,
-    taskIndex: BigInt(params.taskIndex),
-    completed,
-    version: nextVersion,
-    deadline: BigInt(deadline),
-  }
-  const signature = await wallet.signTypedData(attestationDomain(), ATTESTATION_TYPES, value)
-
-  // 5. Append-only audit record (no signature, no key material) — BR-V4. The unique
-  //    constraint on (campaignId, taskIndex, participant, version) is the concurrency guard:
-  //    two near-simultaneous requests can both read the same currentVersion and both sign
-  //    it, but only the first INSERT wins.
-  //
-  //    A P2002 here has two different causes that need different handling:
-  //    (a) a GENUINE live race — a second request landed microseconds after the first and
-  //        lost the insert. The loser must be rejected (SignerConcurrentRequestError) —
-  //        proceeding would resubmit a signature the winner may already be submitting,
-  //        doubling relayer/gas work for one completion.
-  //    (b) a RETRY after a previous attempt signed successfully but never got submitted
-  //        (relayer down/unfunded, or the client lost the signature before self-submitting).
-  //        The version is still pending (nothing was ever accepted on-chain), so it's safe
-  //        to sign again for that SAME version — but with a FRESH deadline, not the stored
-  //        one: reusing a deadline that may already have expired would produce a signature
-  //        doomed to revert Web3Campaigns__SignatureExpired, and since nothing ever gets
-  //        accepted the version never advances, so every future retry would collide on the
-  //        same row and reproduce the same expired signature — a permanent deadlock. We
-  //        recover instead: re-sign the EXISTING record's (version, completed) with a new
-  //        deadline, persist it on the row, and retry submission.
-  //
-  //    The rate limiter above already rejects any request within SIGN_COOLDOWN_MS of the
-  //    last record for this (campaign, task, wallet), so by construction a request that
-  //    reaches this insert is either a genuine same-instant race (the colliding record is
-  //    only microseconds old — younger than the cooldown could have let a legitimate retry
-  //    through) or a legitimate retry (old enough that the rate limiter already let it
-  //    pass). That age is exactly how we disambiguate (a) from (b) below.
-  let record: { id: string }
-  let signedVersion = nextVersion
-  let signedCompleted = completed
-  let signedDeadline = deadline
-  let finalSignature = signature
-  try {
-    record = await prisma.attestationRecord.create({
-      data: {
-        campaignId: params.campaignId,
-        taskIndex: params.taskIndex,
-        participant: participant.toLowerCase(),
-        completed,
-        version: Number(nextVersion),
-        deadline: new Date(deadline * 1000),
-        signerAddress: wallet.address,
-        evidence: params.evidence as object,
-        submitted: false,
+  const existing = await findRecord(request)
+  const plan = planRequest(existing, config.addresses.entrypoint.toLowerCase(), Date.now())
+  if (plan === 'too-soon') throw new SignerRateLimitedError()
+  if (plan !== 'join') {
+    const notRunning = campaignNotRunningReason(
+      {
+        status: Number(campaign.status),
+        startTime: Number(campaign.startTime),
+        endTime: Number(campaign.endTime),
       },
-    })
-  } catch (e) {
-    if (!(e instanceof Prisma.PrismaClientKnownRequestError) || e.code !== 'P2002') {
-      throw e
-    }
-
-    const existing = await prisma.attestationRecord.findUnique({
-      where: {
-        campaignId_taskIndex_participant_version: {
-          campaignId: params.campaignId,
-          taskIndex: params.taskIndex,
-          participant: participant.toLowerCase(),
-          version: Number(nextVersion),
-        },
-      },
-    })
-    if (!existing) {
-      // The row that caused the conflict vanished (shouldn't happen) — fail safe.
-      throw new SignerConcurrentRequestError()
-    }
-
-    // Re-verify the on-chain version hasn't moved past this one. If it has, something else
-    // (a different attestation, a revocation) already consumed this slot and the existing
-    // row is stale — no signature for it can ever be accepted again.
-    const liveVersion: bigint = await entrypoint.getTaskAttestationVersion(
-      params.campaignId,
-      participant,
-      params.taskIndex,
+      Math.floor(Date.now() / 1000),
     )
+    if (notRunning) throw new SignerRejectedError(notRunning)
+  }
+  const id = await enqueue(plan, existing, {
+    ...request,
+    evidence: params.evidence as Prisma.InputJsonObject,
+    signerAddress: wallet.address,
+  })
 
-    const resolution = classifyAttestationConflict({
-      existing: {
-        createdAt: existing.createdAt,
-        submitted: existing.submitted,
-        version: existing.version,
-      },
-      liveVersionOnChain: liveVersion,
-      cooldownMs: SIGN_COOLDOWN_MS,
-    })
-    if (resolution.action === 'reject') {
-      throw new SignerConcurrentRequestError()
+  // 4. Wait for it, sending the queue's next batch when nobody else is.
+  const queueSigner = {
+    provider: chainProvider(),
+    submitter: loadSubmitterWallet(chainProvider()),
+    signerAddress: wallet.address,
+    sign: (attestation: Attestation) => signAttestation(wallet, attestation),
+    deadline: freshDeadline,
+  }
+  for (;;) {
+    const record = await waitForRecord(id, until, queueSigner)
+    const result = {
+      attested: true as const,
+      ...request,
+      completed: record.completed,
+      reason: record.reason ?? undefined,
     }
-
-    // Safe retry: same (campaignId, taskIndex, participant, version) — reproducing the
-    // BYTE-IDENTICAL original signature was never required, only a VALID, non-expired one
-    // over that still-pending version. Reusing the row's stored deadline verbatim is
-    // actively wrong: if the retry happens more than DEADLINE_SECONDS after the original
-    // signing (the realistic case — the rate limiter already forces retries to be old
-    // enough to reach this branch), that deadline has already passed, so the re-signed
-    // attestation would revert Web3Campaigns__SignatureExpired on submission — and since
-    // nothing ever gets accepted, the version never advances, so EVERY future retry would
-    // collide on this same row and reproduce the same expired signature: a permanent
-    // deadlock for this participant/task with no recovery but manual DB intervention.
-    // Instead: sign a FRESH deadline for the same version and persist it on the row. A
-    // stale earlier signature (if it somehow lands later, e.g. a delayed self-submit)
-    // simply reverts on version mismatch once this one is accepted — harmless.
-    record = { id: existing.id }
-    signedVersion = BigInt(existing.version)
-    signedCompleted = existing.completed
-    signedDeadline = Math.floor(Date.now() / 1000) + DEADLINE_SECONDS
-    finalSignature = await wallet.signTypedData(attestationDomain(), ATTESTATION_TYPES, {
-      campaignId: BigInt(params.campaignId),
-      participant,
-      taskIndex: BigInt(params.taskIndex),
-      completed: signedCompleted,
-      version: signedVersion,
-      deadline: BigInt(signedDeadline),
-    })
-    await prisma.attestationRecord.update({
-      where: { id: existing.id },
-      data: { deadline: new Date(signedDeadline * 1000) },
-    })
+    switch (record.status) {
+      case 'RECORDED':
+        return { ...result, submitted: true, txHash: record.txHash ?? undefined }
+      case 'REFUSED':
+        if (record.reason === 'superseded') throw new SignerConcurrentRequestError()
+        throw new SignerRejectedError(contractErrorMessage({ revert: { name: record.reason } }))
+      case 'HANDED_OVER': {
+        const deadline = record.deadline.getTime() / 1000
+        const signature = await signAttestation(wallet, { ...result, deadline })
+        return { ...result, submitted: false, signature, deadline }
+      }
+      default:
+        if (!participantCanSend(record.reason)) return { ...result, submitted: false, pending: true }
+        // We can't pay for it, so it is theirs to send, unless it was sent after all.
+        await handOver(id, freshDeadline())
+    }
   }
+}
 
-  // 6. Best-effort backend submission (BR-V3). Never throw on submit failure — the caller
-  //    still gets the signature to self-submit.
-  let submitted = false
-  let txHash: string | undefined
-  let submitError: string | undefined
-  try {
-    const submitter = loadSubmitterWallet(readProvider())
-    const contract = getEntrypointContract(submitter)
-    const tx = await contract.verifyTaskCompletionWithSignature(
-      params.campaignId,
-      participant,
-      params.taskIndex,
-      signedCompleted,
-      signedDeadline,
-      finalSignature,
-    )
-    const receipt = await tx.wait()
-    submitted = true
-    txHash = receipt?.hash
-    await prisma.attestationRecord.update({
-      where: { id: record.id },
-      data: { submitted: true, txHash },
-    })
-  } catch (e) {
-    // Redacted: only a short reason, never the signature or key.
-    submitError =
-      (e as { shortMessage?: string })?.shortMessage ||
-      (e as Error)?.message ||
-      'submission failed'
-  }
+const freshDeadline = () => Math.floor(Date.now() / 1000) + DEADLINE_SECONDS
 
-  return {
-    attested: true,
-    campaignId: params.campaignId,
-    taskIndex: params.taskIndex,
-    participant,
-    completed: signedCompleted,
-    version: Number(signedVersion),
-    deadline: signedDeadline,
-    signature: finalSignature,
-    submitted,
-    txHash,
-    submitError,
-  }
+/** Signs offline. The digest and the signature are never logged. */
+function signAttestation(wallet: ethers.Wallet, a: Attestation): Promise<string> {
+  return wallet.signTypedData(attestationDomain(), ATTESTATION_TYPES, {
+    campaignId: a.campaignId,
+    participant: a.participant,
+    taskIndex: a.taskIndex,
+    completed: a.completed,
+    version: a.version,
+    deadline: a.deadline,
+  })
 }
