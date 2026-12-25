@@ -557,9 +557,11 @@ export default function CampaignDetailsPage() {
         toast({ title: 'Task done', description: 'One step closer to your reward.' })
         if (!isJoined) setIsJoined(true)
       } catch (error) {
-        const description = mapContractRevertToMessage(error)
-        setTaskErrors((prev) => ({ ...prev, [taskId]: description }))
-        toast({ variant: 'destructive', title: 'You’re verified, but the task isn’t recorded yet', description })
+        if (!noteNotRecorded(taskId, error)) {
+          const description = mapContractRevertToMessage(error)
+          setTaskErrors((prev) => ({ ...prev, [taskId]: description }))
+          toast({ variant: 'destructive', title: 'You’re verified, but the task isn’t recorded yet', description })
+        }
       }
       await fetchAllCampaignData(true)
     }
