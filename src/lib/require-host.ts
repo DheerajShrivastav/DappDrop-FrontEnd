@@ -26,10 +26,17 @@ export class HostCheckUnavailableError extends Error {
  * is a display-only sync copy that can drift stale, never a substitute for this when the answer
  * routes money, a notification, or an authorization decision). */
 export async function getCampaignHostOnChain(campaignId: number): Promise<string> {
-  const c = getEntrypointReadContract()
-  const [host]: [string, number] = await c.getCampaignHostAndStatus(campaignId)
-  return host
+  return (await readHostAndStatus(campaignId)).host
 }
+
+async function readHostAndStatus(campaignId: number): Promise<{ host: string; status: number }> {
+  const c = getEntrypointReadContract()
+  const [host, status]: [string, bigint] = await c.getCampaignHostAndStatus(campaignId)
+  return { host, status: Number(status) }
+}
+
+/** The contract's status value for a campaign that hasn't been opened yet. */
+export const ONCHAIN_STATUS_DRAFT = 0
 
 /**
  * Verify the SIWE-authenticated wallet is the on-chain host of `campaignId`. Used to gate
@@ -39,24 +46,27 @@ export async function getCampaignHostOnChain(campaignId: number): Promise<string
  *
  * Throws NotCampaignHostError for a real mismatch, HostCheckUnavailableError if the chain read
  * itself failed — these are genuinely different answers and must not be conflated.
+ *
+ * Resolves to the campaign's on-chain status, from the same read.
  */
 export async function requireCampaignHost(
   campaignId: number,
   walletAddress: string,
-): Promise<void> {
-  let host: string
+): Promise<{ status: number }> {
+  let onChain: { host: string; status: number }
   try {
-    host = await getCampaignHostOnChain(campaignId)
+    onChain = await readHostAndStatus(campaignId)
   } catch (e) {
     throw new HostCheckUnavailableError(e)
   }
-  if (host.toLowerCase() !== walletAddress.toLowerCase()) {
+  if (onChain.host.toLowerCase() !== walletAddress.toLowerCase()) {
     throw new NotCampaignHostError()
   }
+  return { status: onChain.status }
 }
 
 export type HostCheck =
-  | { kind: 'host' }
+  | { kind: 'host'; walletAddress: string; status: number }
   | { kind: 'not_host' }
   | { kind: 'unauthenticated' }
   | { kind: 'unavailable'; error: HostCheckUnavailableError }
@@ -78,8 +88,8 @@ export async function checkCampaignHost(
     return { kind: 'unauthenticated' }
   }
   try {
-    await requireCampaignHost(campaignId, walletAddress)
-    return { kind: 'host' }
+    const { status } = await requireCampaignHost(campaignId, walletAddress)
+    return { kind: 'host', walletAddress, status }
   } catch (e) {
     if (e instanceof HostCheckUnavailableError) return { kind: 'unavailable', error: e }
     return { kind: 'not_host' }
