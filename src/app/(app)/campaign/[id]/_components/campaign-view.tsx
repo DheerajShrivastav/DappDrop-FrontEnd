@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Campaign, UserTask, Task as TaskType } from '@/lib/types'
 import { getCampaignStatus } from '@/lib/campaign-status'
 import { NO_REWARD_LOCKED, rewardLock } from '@/lib/reward-lock'
@@ -17,6 +17,8 @@ import { ReportConcernDialog } from './report-concern-dialog'
 import { CampaignFacts, HostRail } from './campaign-rail'
 import { HostBar, HostSteps } from './host-steps'
 import { hostPlan, isTieredMode } from './campaign-model'
+import { factsOf, useTakeBack, type TakeBackLoad } from './take-back'
+import { leftovers } from '@/lib/take-back'
 
 export type CampaignViewProps = {
   campaign: Campaign
@@ -42,6 +44,8 @@ export type CampaignViewProps = {
   /** Fixture pages: an "Example" chip, and a pre-built claim panel for wallet-only states. */
   extraChips?: ReactNode
   claimOverride?: ReactNode
+  /** Fixture pages: what the contract still holds, instead of asking the chain. */
+  takeBackOverride?: TakeBackLoad
 }
 
 /** In place of the claim panel when the campaign opened with nothing in the contract. */
@@ -77,7 +81,17 @@ export function CampaignView(p: CampaignViewProps) {
   const tiered = isTieredMode(campaign.settlement?.mode)
   // Opened with nothing in the contract: there is no list and no claim to show.
   const nothingLocked = rewardLock(campaign.settlement) === 'none' && status.state !== 'draft' && status.state !== 'cancelled'
+  const takeBack = useTakeBack(campaign, hostView, p.onStatusChange, p.takeBackOverride)
+  const plan = hostPlan(campaign, status, { left: leftovers(factsOf(takeBack.load)), now })
   const report = <ReportConcernDialog campaignId={campaign.id} isConnected={p.isConnected} />
+
+  // The dashboard links to #take-back; the host view only exists once the wallet has connected.
+  const scrolled = useRef(false)
+  useEffect(() => {
+    if (!hostView || scrolled.current || window.location.hash !== '#take-back') return
+    scrolled.current = true
+    document.getElementById('take-back')?.scrollIntoView({ block: 'center' })
+  }, [hostView])
 
   const hostToggle = p.isHost ? (
     <button type="button" className="dd-link inline-flex min-h-11 cursor-pointer items-center bg-transparent p-0 font-sans text-small" onClick={() => setAsParticipant((v) => !v)}>
@@ -100,12 +114,15 @@ export function CampaignView(p: CampaignViewProps) {
 
       {hostView ? (
         <>
-          <HostBar needsYou={hostPlan(campaign, status).needsYou} />
+          <HostBar needsYou={plan.needsYou} />
           <div className="cp-grid">
             <div className="cp-main">
               <HostSteps
                 campaign={campaign}
                 status={status}
+                plan={plan}
+                takeBack={takeBack}
+                now={now}
                 onRecordEnd={p.onRecordEnd}
                 isRecordingEnd={p.isRecordingEnd}
                 onStatusChange={p.onStatusChange}

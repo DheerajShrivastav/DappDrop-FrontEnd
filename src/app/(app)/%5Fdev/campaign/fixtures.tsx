@@ -13,6 +13,8 @@ import { getCampaignStatus } from '@/lib/campaign-status'
 import type { SponsoredClaimState } from '@/hooks/use-sponsored-claim'
 import { ClaimActions } from '@/components/app/claim-actions'
 import { ExampleChip } from '@/components/app/chip'
+import type { HeldNFT, TakeBackFacts } from '@/lib/take-back'
+import type { TakeBackLoad } from '../../campaign/[id]/_components/take-back'
 import { CampaignView } from '../../campaign/[id]/_components/campaign-view'
 import { RewardPanel, reviewReason, type RewardViewState } from '../../campaign/[id]/_components/reward-panel'
 import { deadlineLine } from '../../campaign/[id]/_components/claim-section'
@@ -96,7 +98,7 @@ function campaign(over: Partial<Campaign> & { settlement?: Campaign['settlement'
   }
 }
 
-const merkle = (extra: Partial<NonNullable<Campaign['settlement']>> = {}): Campaign['settlement'] => ({ mode: 'MERKLE_ERC20', maxParticipants: 500, ...extra })
+const merkle = (extra: Partial<NonNullable<Campaign['settlement']>> = {}): Campaign['settlement'] => ({ mode: 'MERKLE_ERC20', maxParticipants: 500, erc20EscrowedNet: `2500${WEI}`, ...extra })
 const OPEN = { status: 'Open' as const, startDate: at(-2 * D), endDate: at(3 * D) }
 const FINALIZING = merkle({ erc20MerkleRoot: ZERO })
 const REVIEW = merkle({ erc20MerkleRoot: ROOT, erc20RootPublishedAt: at(-18 * H) })
@@ -221,9 +223,20 @@ type Fixture = {
   payDialog?: boolean
   /** Open the task dialog (TaskVerificationForm) for this task id; [Start] reopens it. */
   verifyTask?: string
+  /** Host: what the contract still holds (otherwise the page would ask the real chain). */
+  takeBack?: TakeBackLoad
   /** Host: render "More numbers" (the analytics table with participants' X handles), opened. */
   numbers?: boolean
 }
+
+// Nothing locked, and what the contract still holds after a close or a cancel.
+const NO_REWARD: Campaign['settlement'] = { mode: 'UNSET', maxParticipants: 500, erc20EscrowedNet: '0' }
+const CLOSED_31 = merkle({ erc20MerkleRoot: ROOT, erc20RootPublishedAt: at(-34 * D), closedAt: at(-31 * D) })
+const NFT_REWARD: Campaign['reward'] = { type: 'ERC721', tokenAddress: '0x' + '2'.repeat(40), name: 'Example badge' }
+const NFT_LOCK: NonNullable<Campaign['settlement']> = { mode: 'NFT', erc20EscrowedNet: '0', nftModule: '0x' + '5'.repeat(40), nftMerkleRoot: null }
+const heldNFTs = (n: number): HeldNFT[] => Array.from({ length: n }, (_, i) => ({ standard: 'ERC721', token: NFT_REWARD.tokenAddress, tokenId: String(i + 12), amount: '1' }))
+const held = (over: Partial<TakeBackFacts>): TakeBackFacts => ({ status: 'Closed', closedAt: Math.floor((now - 31 * D) / 1000), chainTime: Math.floor(now / 1000), readAt: now, tokens: null, nfts: null, ...over })
+const TOKENS_LEFT: TakeBackFacts['tokens'] = { left: BigInt(`1250${WEI}`), decimals: 18, symbol: 'EXAMPLE' }
 
 const AMOUNT = { value: '250', unit: 'EXAMPLE' }
 function claimPanel(view: RewardViewState, sponsored?: SponsoredClaimState, opts: { walletError?: string; nft?: boolean; rankLine?: string } = {}) {
@@ -455,6 +468,61 @@ const FIXTURES: Record<string, Fixture> = {
   'h-close': { label: 'Host · claims open, close next', campaign: campaign({ participants: 38, settlement: CLAIMS }), connected: true, host: true, api: { list: 'published' } },
   'h-closed': { label: 'Host · closed, 30 days', campaign: campaign({ status: 'Closed', participants: 38, settlement: CLOSED }), connected: true, host: true, api: { list: 'published' } },
   'h-swept': { label: 'Host · swept', campaign: campaign({ status: 'Closed', participants: 38, settlement: SWEPT }), connected: true, host: true, api: { list: 'published' } },
+  // No reward in the contract, and "Take back what's left".
+  'p-no-reward': { label: 'Participant · open · no reward locked', campaign: campaign({ ...OPEN, settlement: NO_REWARD }), connected: true, joined: true },
+  'p-no-reward-ended': { label: 'Participant · ended · no reward locked', campaign: campaign({ settlement: NO_REWARD }), connected: true, joined: true },
+  'h-draft-no-reward': { label: 'Host · draft · no reward locked', campaign: campaign({ status: 'Draft', startDate: at(1 * D), endDate: at(8 * D), participants: 0, settlement: NO_REWARD }), connected: true, host: true },
+  'h-open-no-reward': { label: 'Host · open · no reward locked', campaign: campaign({ ...OPEN, participants: 38, settlement: NO_REWARD }), connected: true, host: true },
+  'h-ended-no-reward': { label: 'Host · ended · no reward locked', campaign: campaign({ participants: 38, settlement: NO_REWARD }), connected: true, host: true },
+  'h-unknown-reward': { label: 'Host · open · locked reward didn’t load', campaign: campaign({ ...OPEN, participants: 38, settlement: undefined }), connected: true, host: true },
+  'h-take-back-wait': {
+    label: 'Host · closed · take back later',
+    campaign: campaign({ status: 'Closed', participants: 38, settlement: CLOSED }),
+    connected: true,
+    host: true,
+    api: { list: 'published' },
+    takeBack: held({ closedAt: Math.floor((now - 2 * D) / 1000), tokens: TOKENS_LEFT }),
+  },
+  'h-take-back': {
+    label: 'Host · 30 days over · take back tokens',
+    campaign: campaign({ status: 'Closed', participants: 38, endDate: at(-35 * D), startDate: at(-42 * D), settlement: CLOSED_31 }),
+    connected: true,
+    host: true,
+    api: { list: 'published' },
+    takeBack: held({ tokens: TOKENS_LEFT }),
+  },
+  'h-take-back-none': {
+    label: 'Host · 30 days over · nothing left',
+    campaign: campaign({ status: 'Closed', participants: 38, endDate: at(-35 * D), startDate: at(-42 * D), settlement: CLOSED_31 }),
+    connected: true,
+    host: true,
+    api: { list: 'published' },
+    takeBack: held({ tokens: { ...TOKENS_LEFT, left: BigInt(0) } }),
+  },
+  'h-take-back-error': {
+    label: 'Host · 30 days over · couldn’t check what’s left',
+    campaign: campaign({ status: 'Closed', participants: 38, endDate: at(-35 * D), startDate: at(-42 * D), settlement: CLOSED_31 }),
+    connected: true,
+    host: true,
+    api: { list: 'published' },
+    takeBack: 'error',
+  },
+  'h-cancelled': { label: 'Host · cancelled · tokens refunded', campaign: campaign({ status: 'Cancelled', participants: 0, settlement: merkle({ mode: 'UNSET' }) }), connected: true, host: true },
+  'h-cancelled-nft': {
+    label: 'Host · cancelled · NFTs still in the contract',
+    campaign: campaign({ status: 'Cancelled', participants: 0, reward: NFT_REWARD, settlement: NFT_LOCK }),
+    connected: true,
+    host: true,
+    takeBack: held({ status: 'Cancelled', closedAt: 0, nfts: { items: heldNFTs(130), complete: true } }),
+  },
+  'h-cancelled-nft-done': {
+    label: 'Host · cancelled · NFTs taken back',
+    campaign: campaign({ status: 'Cancelled', participants: 0, reward: NFT_REWARD, settlement: NFT_LOCK }),
+    connected: true,
+    host: true,
+    takeBack: held({ status: 'Cancelled', closedAt: 0, nfts: { items: [], complete: true } }),
+  },
+  'p-cancelled-nft': { label: 'Participant · cancelled · NFT campaign', campaign: campaign({ status: 'Cancelled', participants: 0, reward: NFT_REWARD, settlement: NFT_LOCK }) },
 }
 
 export function CampaignFixtures() {
@@ -522,6 +590,7 @@ export function CampaignFixtures() {
         onStatusChange={() => {}}
         extraChips={<ExampleChip />}
         claimOverride={f.claim?.(f.campaign)}
+        takeBackOverride={f.takeBack ?? null}
         moreNumbers={
           f.numbers ? <CampaignAnalytics campaign={f.campaign} participants={participants} participantAddresses={participants.map((p) => p.address)} isLoading={false} /> : undefined
         }

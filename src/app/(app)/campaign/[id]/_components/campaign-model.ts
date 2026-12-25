@@ -127,6 +127,22 @@ const CANCELLED_NEEDS: Record<CancelOutcome, string> = {
   unknown: 'This campaign was cancelled.',
 }
 
+/** What the cancel gives back, before the host confirms it. */
+export const CANCEL_OFFER: Record<CancelOutcome, string> = {
+  tokens_refunded: 'The reward comes back to you in the same transaction.',
+  nfts_to_take_back: 'Your NFTs stay in the contract until you take them back; you can do that straight away.',
+  nothing_locked: 'No reward is locked, so nothing comes back.',
+  unknown: 'Tokens come back to you in the same transaction. NFTs stay in the contract until you take them back.',
+}
+
+/** What the cancel did, once it went through. */
+export const CANCEL_DONE: Record<CancelOutcome, string> = {
+  tokens_refunded: 'The reward went back to your wallet.',
+  nfts_to_take_back: 'Your NFTs are still in the contract. You can take them back now.',
+  nothing_locked: 'No reward was locked.',
+  unknown: 'If you locked NFTs, you can take them back now.',
+}
+
 /**
  * The host's next steps. `participants` is the on-chain count. The `close` step is guarded
  * (`closeBlocked`) while a campaign with participants still owes a published list: closing then
@@ -291,6 +307,8 @@ export function hostPlan(
     if (closed) needsYou[s] = 'This campaign is complete. Nothing is left in the contract.'
     if (s === 'cancelled' && cancelOutcome(settlement) === 'nfts_to_take_back')
       needsYou.cancelled = 'This campaign was cancelled and its NFTs went back to you.'
+  } else if (left === 'some' && s === 'cancelled') {
+    needsYou.cancelled = 'This campaign was cancelled. Its NFTs are still in the contract: take them back below.'
   }
 
   // The contract's own guard (contracts PR #26): closeCampaign reverts SettlementNotPublished

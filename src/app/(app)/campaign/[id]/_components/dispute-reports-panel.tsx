@@ -15,7 +15,8 @@ import { useToast } from '@/hooks/use-toast'
 import type { Campaign } from '@/lib/types'
 import { cancelCampaignOnChain, closeCampaignOnChain, getCloseOptions, mapContractRevertToMessage } from '@/lib/web3-service'
 import { describeContractError } from '@/lib/contract-errors'
-import { CLOSE_GUARD_REASON } from './campaign-model'
+import { cancelOutcome } from '@/lib/reward-lock'
+import { CANCEL_DONE, CANCEL_OFFER, CLOSE_GUARD_REASON } from './campaign-model'
 import { Button, Spinner, buttonClass } from '@/components/app/button'
 import { Chip } from '@/components/app/chip'
 import { Textarea } from '@/components/app/field'
@@ -234,7 +235,7 @@ export function CloseCampaignAction({
   const [isCancelling, setIsCancelling] = useState(false)
   const [closeOptions, setCloseOptions] = useState<{ totalParticipants: number; canCancel: boolean; settlementOwed: boolean | null } | null>(null)
   const [isLoadingCloseOptions, setIsLoadingCloseOptions] = useState(false)
-  const isNFT = campaign.settlement?.mode === 'NFT' || campaign.reward.type === 'ERC721'
+  const outcome = cancelOutcome(campaign.settlement)
 
   useEffect(() => {
     if (!open) return
@@ -257,7 +258,7 @@ export function CloseCampaignAction({
       const txHash = await cancelCampaignOnChain(campaign.id)
       toast({
         title: 'Campaign cancelled',
-        description: isNFT ? `Your NFTs can be withdrawn now. Tx: ${txHash}` : `The escrowed tokens went back to your wallet. Tx: ${txHash}`,
+        description: `${CANCEL_DONE[outcome]} Tx: ${txHash}`,
       })
       setOpen(false)
       onStatusChange?.()
@@ -272,7 +273,7 @@ export function CloseCampaignAction({
     setIsClosing(true)
     try {
       const txHash = await closeCampaignOnChain(campaign.id)
-      toast({ title: 'Campaign closed', description: `Participants have 30 days to claim. Tx: ${txHash}` })
+      toast({ title: 'Campaign closed', description: `${outcome === 'nothing_locked' ? 'No reward was locked.' : 'Participants have 30 days to claim.'} Tx: ${txHash}` })
       setOpen(false)
       onStatusChange?.()
     } catch (e: any) {
@@ -307,7 +308,9 @@ export function CloseCampaignAction({
         <AlertDialogHeader>
           <AlertDialogTitle>Close this campaign?</AlertDialogTitle>
           <AlertDialogDescription>
-            The list is frozen, and participants then have 30 days to claim. You can’t undo this or correct the list afterwards.
+            {outcome === 'nothing_locked'
+              ? 'No reward is locked, so there’s nothing to claim. You can’t undo this.'
+              : 'The list is frozen, and participants then have 30 days to claim. You can’t undo this or correct the list afterwards.'}
             {openReports > 0 ? ` ${plural(openReports, 'report')} on the list ${openReports === 1 ? 'is' : 'are'} still open.` : ''}
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -321,14 +324,14 @@ export function CloseCampaignAction({
             <p className="font-semibold text-ink">
               {owed
                 ? 'Nobody joined, and no reward list is published, so the contract won’t close this campaign.'
-                : 'Nobody joined. Closing locks the reward for 30 days before you can take it back.'}
+                : outcome === 'nothing_locked'
+                  ? 'Nobody joined.'
+                  : 'Nobody joined. Closing locks the reward for 30 days before you can take it back.'}
             </p>
             {closeOptions.canCancel && (
               <>
                 <p className="text-ink-2">
-                  {isNFT
-                    ? 'Cancel instead and your NFTs can be withdrawn right away, with no 30-day wait.'
-                    : 'Cancel instead and the reward comes back to you straight away, in the same transaction.'}
+                  Or cancel instead, with no 30-day wait. {CANCEL_OFFER[outcome]}
                 </p>
                 <div>
                   <Button variant="secondary" size="sm" onClick={handleCancelInstead} loading={isCancelling} disabled={isClosing}>

@@ -180,7 +180,7 @@ test('cancelled: refunded for tokens; NFTs only "went back" once the chain says 
   assert.deepEqual([chip(TOKENS), chip(NFTS), chip(NONE), chip(undefined)], ['Cancelled · refunded', 'Cancelled', 'Cancelled', 'Cancelled'])
   assert.match(planAt(cancelled(TOKENS)).needsYou, /the reward went back to you/)
   assert.match(planAt(cancelled(NFTS)).needsYou, /take them back below/)
-  assert.match(planAt(cancelled(NFTS), 'some').needsYou, /take them back below/)
+  assert.match(planAt(cancelled(NFTS), 'some').needsYou, /still in the contract: take them back below/)
   assert.match(planAt(cancelled(NFTS), 'none').needsYou, /NFTs went back to you/)
   assert.doesNotMatch(planAt(cancelled(undefined)).needsYou, /back/)
 })
