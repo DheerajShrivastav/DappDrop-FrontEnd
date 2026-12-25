@@ -1,7 +1,7 @@
 /**
  * The participant side of a payment task (ONCHAIN_TX): send the payment from the connected wallet,
- * then have /api/tasks/verify-payment check it and sign the completion attestation. ethers stays
- * in lib/ (CLAUDE.md); the dialog only calls these.
+ * then have /api/tasks/verify-payment check it and record the task. ethers stays in lib/
+ * (CLAUDE.md); the dialog only calls these.
  */
 import { ethers } from 'ethers'
 import { getWalletBrowserProvider } from '@/lib/web3-service'
@@ -67,6 +67,9 @@ export type PaymentVerifyResult = {
   verified: true
   attested?: boolean
   submitted?: boolean
+  /** Why it isn't recorded yet, when `submitted` is false. */
+  message?: string
+  /** Only when the participant would have to record it from their own wallet. */
   attestation?: {
     participant: string
     taskIndex: number
@@ -79,7 +82,7 @@ export type PaymentVerifyResult = {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /**
- * Ask the server to check the payment and attest the task. The server reads the chain through
+ * Ask the server to check the payment and record the task. The server reads the chain through
  * its own RPC, which can be a few seconds behind the wallet's, so "not found or still pending"
  * is retried a few times before it's shown.
  */

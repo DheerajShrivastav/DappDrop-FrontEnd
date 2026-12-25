@@ -4,13 +4,16 @@ import {
   verifyPaymentTransaction,
   parsePaymentInfo,
 } from '@/lib/payment-verification'
-import { attestAndRespond } from '@/lib/attest-response'
+import { attestAndRespond, recordingDeadline } from '@/lib/attest-response'
 import { hasCompletedTaskOnChain } from '@/lib/web3-service'
 import {
   requireSessionWallet,
   resolveCanonicalTask,
   walletMismatchResponse,
 } from '@/lib/task-verification-auth'
+
+/** Seconds. A checked payment waits for the transaction that records the task (attestAndRespond). */
+export const maxDuration = 60
 
 /**
  * Verify payment transaction for a task
@@ -20,6 +23,7 @@ import {
  * task must really be ONCHAIN_TX on-chain, and the payment must have been SENT by that wallet.
  */
 export async function POST(request: NextRequest) {
+  const until = recordingDeadline()
   try {
     const auth = await requireSessionWallet()
     if ('response' in auth) return auth.response
@@ -92,10 +96,9 @@ export async function POST(request: NextRequest) {
     })
 
     if (existing?.verified) {
-      // Cached PASS in our DB does not guarantee the on-chain completion ever landed — the
-      // first attestation may have been signed but never submitted (backend down) AND never
-      // self-submitted by the client. Only skip re-attesting if the chain agrees it's done;
-      // otherwise fall through and attest again so the client gets a signature to submit.
+      // Cached PASS in our DB does not guarantee the on-chain completion ever landed: it may
+      // still be waiting to be recorded. Only skip re-attesting if the chain agrees it's done;
+      // otherwise attest again, which picks up the record that is waiting.
       const alreadyOnChain = await hasCompletedTaskOnChain(
         campaignId,
         userAddress.toLowerCase(),
@@ -111,13 +114,19 @@ export async function POST(request: NextRequest) {
         })
       }
       console.log('ℹ️ Payment verified in cache but not yet recorded on-chain — re-attesting')
-      const attestResponse = await attestAndRespond(campaignId, taskIndex, userAddress, {
-        taskType: 'ONCHAIN_TX',
-        platform: 'onchain',
-        paymentTxHash: existing.transactionHash,
-        source: 'cache-hit-reattest',
-        checkedAt: new Date().toISOString(),
-      })
+      const attestResponse = await attestAndRespond(
+        campaignId,
+        taskIndex,
+        userAddress,
+        {
+          taskType: 'ONCHAIN_TX',
+          platform: 'onchain',
+          paymentTxHash: existing.transactionHash,
+          source: 'cache-hit-reattest',
+          checkedAt: new Date().toISOString(),
+        },
+        until,
+      )
       const attestBody = await attestResponse.json()
       return NextResponse.json(
         { ...attestBody, paymentTransactionHash: existing.transactionHash },
@@ -216,14 +225,19 @@ export async function POST(request: NextRequest) {
 
     console.log('✅ Payment verified and cached')
 
-    // ONCHAIN_TX PASS → sign (and best-effort submit) the EIP-712 attestation, returning the
-    // signature for self-submit fallback (BR-V3). The txHash proof stays in the response too.
-    const attestResponse = await attestAndRespond(campaignId, taskIndex, userAddress, {
-      taskType: 'ONCHAIN_TX',
-      platform: 'onchain',
-      paymentTxHash: transactionHash,
-      checkedAt: new Date().toISOString(),
-    })
+    // ONCHAIN_TX PASS → record it on-chain. The payment's txHash stays in the response too.
+    const attestResponse = await attestAndRespond(
+      campaignId,
+      taskIndex,
+      userAddress,
+      {
+        taskType: 'ONCHAIN_TX',
+        platform: 'onchain',
+        paymentTxHash: transactionHash,
+        checkedAt: new Date().toISOString(),
+      },
+      until,
+    )
     // Preserve the payment proof alongside the attestation fields for the client.
     const attestBody = await attestResponse.json()
     return NextResponse.json(
