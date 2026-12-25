@@ -6,6 +6,8 @@ import {
   chooseBatch,
   limitReached,
   longestPassing,
+  notRecordedMessage,
+  participantCanSend,
   planRequest,
   readSendFailure,
   sendLimitsFromEnv,
@@ -171,4 +173,16 @@ test('longestPassing: finds the most that fit, asking few times', async () => {
     assert.ok(asked <= 6, `${asked} for ${room}`)
   }
   assert.deepEqual(await longestPassing(['only'], async () => false), ['only'])
+})
+
+test('notRecordedMessage: offers the participant’s own wallet only when that would work', () => {
+  for (const reason of ['no-funds', 'limit-total', 'limit-campaign', 'limit-wallet']) {
+    assert.equal(participantCanSend(reason), true, reason)
+    assert.match(notRecordedMessage(reason), /your own wallet and pay the network fee, or check again/, reason)
+  }
+  for (const reason of ['paused', 'signer', null, undefined]) {
+    assert.equal(participantCanSend(reason), false, String(reason))
+    assert.match(notRecordedMessage(reason), /Check again .*It’s free\.$/, String(reason))
+    assert.doesNotMatch(notRecordedMessage(reason), /your own wallet/, String(reason))
+  }
 })

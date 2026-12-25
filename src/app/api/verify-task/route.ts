@@ -7,7 +7,7 @@ import {
 import { isUserVerified } from '@/lib/humanity-service'
 import { prisma } from '@/lib/prisma'
 import { type AttestationEvidence } from '@/lib/signer'
-import { attestAndRespond } from '@/lib/attest-response'
+import { attestAndRespond, recordingDeadline } from '@/lib/attest-response'
 import {
   accountUsedByAnotherWallet,
   getLinkedAccounts,
@@ -22,6 +22,9 @@ import {
   resolveCanonicalTask,
   walletMismatchResponse,
 } from '@/lib/task-verification-auth'
+
+/** Seconds. A checked task waits for the transaction that records it (attestAndRespond). */
+export const maxDuration = 60
 
 /** Best-effort, never throws — a logging failure must never break the verify-task response
  * itself. No wallet/user identifier stored (P3 CP3 host analytics: aggregated only). */
@@ -53,6 +56,7 @@ async function logVerificationFailure(
  *     attestation audit log (method: 'self-reported'), never dressed up as a real check
  */
 export async function POST(request: Request) {
+  const until = recordingDeadline()
   try {
     const auth = await requireSessionWallet()
     if ('response' in auth) return auth.response
@@ -134,11 +138,13 @@ export async function POST(request: Request) {
     // so the audit log can always tell these apart from a real check. The signer's unique
     // (campaign, task, participant, version) record keeps it to one attestation per wallet per task.
     if (method === 'self-reported' || method === 'siwe-session') {
-      return attestAndRespond(campaignId, taskIndex, wallet, {
-        taskType,
-        method,
-        checkedAt: new Date().toISOString(),
-      })
+      return attestAndRespond(
+        campaignId,
+        taskIndex,
+        wallet,
+        { taskType, method, checkedAt: new Date().toISOString() },
+        until,
+      )
     }
 
     // Discord / Telegram / X configuration written by the campaign's host.
@@ -183,13 +189,13 @@ export async function POST(request: Request) {
           isValid: true,
         },
       })
-      return attestAndRespond(campaignId, taskIndex, wallet, {
-        taskType,
-        method: 'proof-by-post',
-        postUrl: postLink,
-        xHandle: handle,
-        checkedAt,
-      })
+      return attestAndRespond(
+        campaignId,
+        taskIndex,
+        wallet,
+        { taskType, method: 'proof-by-post', postUrl: postLink, xHandle: handle, checkedAt },
+        until,
+      )
     }
 
     let isVerified = false
@@ -410,9 +416,8 @@ export async function POST(request: Request) {
       })
     }
 
-    // PASS → sign (and best-effort submit) the EIP-712 attestation for the session wallet, and
-    // return the signature for self-submit fallback. Hold tasks are rejected inside the signer.
-    return attestAndRespond(campaignId, taskIndex, wallet, evidence)
+    // PASS → record it on-chain for the session wallet. Hold tasks are rejected inside the signer.
+    return attestAndRespond(campaignId, taskIndex, wallet, evidence, until)
   } catch (error: any) {
     console.error('API Error:', error)
     return NextResponse.json(

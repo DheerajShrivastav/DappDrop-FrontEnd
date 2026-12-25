@@ -165,14 +165,6 @@ export function readSendFailure(error: unknown): SendFailure {
 }
 
 /**
- * Whether the participant could record a held-back task from their own wallet: yes when it is
- * only our money or our limit, no when the contract wouldn't take it from anyone.
- */
-export function participantCanSend(reason: string | null): boolean {
-  return reason === 'no-funds' || (reason?.startsWith('limit-') ?? false)
-}
-
-/**
  * The longest run from the front of `items` that passes together, when each passes alone (a
  * campaign with fewer places left than people, a wallet that can pay for some of them).
  */
@@ -185,4 +177,39 @@ export async function longestPassing<T>(items: T[], passes: (part: T[]) => Promi
     else bad = middle
   }
   return items.slice(0, good)
+}
+
+// ---------------------------------------------------------------------------
+// What the participant is told when a checked task isn't recorded yet
+// ---------------------------------------------------------------------------
+
+/** We can't pay for it, so the participant may choose to. */
+const PARTICIPANT_CAN_SEND: Record<string, string> = {
+  'no-funds':
+    'DappDrop pays to record tasks, but its wallet is out of funds right now. You can record this one from your own wallet and pay the network fee, or check again later.',
+  'limit-total':
+    'DappDrop pays to record tasks, and today’s limit is reached. You can record this one from your own wallet and pay the network fee, or check again tomorrow.',
+  'limit-campaign':
+    'DappDrop pays to record tasks, and today’s limit for this campaign is reached. You can record this one from your own wallet and pay the network fee, or check again tomorrow.',
+  'limit-wallet':
+    'DappDrop pays to record tasks, and today’s limit for your wallet is reached. You can record this one from your own wallet and pay the network fee, or check again tomorrow.',
+}
+
+/** The contract wouldn't take it from anyone's wallet right now. */
+const NOBODY_CAN_SEND: Record<string, string> = {
+  paused:
+    'Your task is checked and saved, but DappDrop is paused for maintenance, so it can’t be recorded yet. Check again later. It’s free.',
+  signer: 'Your task is checked, but DappDrop can’t record it right now. Check again later. It’s free.',
+}
+
+export const participantCanSend = (reason: string | null | undefined): boolean =>
+  !!reason && reason in PARTICIPANT_CAN_SEND
+
+/** One plain line for a record that isn't on-chain: why, and what to do next. */
+export function notRecordedMessage(reason: string | null | undefined): string {
+  return (
+    PARTICIPANT_CAN_SEND[reason ?? ''] ??
+    NOBODY_CAN_SEND[reason ?? ''] ??
+    'Your task is checked and still being recorded. Check again in a minute. It’s free.'
+  )
 }
