@@ -49,7 +49,9 @@ export function countsAsHuman(
  *  - `not_passed`: Humanity has no completed check for them (E4004).
  *  - `unavailable`: Humanity or the network failed, so they try again later.
  */
-export function humanityFailure(error: unknown): 'sign_in' | 'not_passed' | 'unavailable' {
+export type HumanityFailure = 'sign_in' | 'not_passed' | 'unavailable'
+
+export function humanityFailure(error: unknown): HumanityFailure {
   const { statusCode, code } = (error ?? {}) as { statusCode?: unknown; code?: unknown }
   if (statusCode === 401) return 'sign_in'
   if (code === 'E4004') return 'not_passed'

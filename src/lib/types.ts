@@ -201,13 +201,6 @@ export interface HumanityVerificationRequest {
   isHuman?: boolean
 }
 
-export interface HumanityVerificationResponse {
-  is_human: boolean
-  wallet_address: string
-  verified_at?: string
-  error?: string
-}
-
 export interface HumanityCachedVerification {
   walletAddress: string
   isHuman: boolean
