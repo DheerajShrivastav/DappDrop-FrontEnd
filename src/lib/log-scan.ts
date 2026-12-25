@@ -2,14 +2,14 @@
  * Reading contract events newest first, in block ranges the RPC accepts, until the caller has
  * everything it is looking for. Pure (the RPC call is passed in) so the rules are unit-tested.
  *
- * It either reads every block it needs or throws; it never returns part of the answer.
+ * The result says whether the caller got everything; running out of time or blocks is `false`.
  */
 
 /** First range tried. Public nodes commonly accept 10,000 or more; smaller limits shrink it. */
 const FIRST_RANGE = 10_000
 const RANGES_AT_ONCE = 4
-/** A node that only allows tiny ranges can't cover months of blocks in one request's lifetime. */
-const MAX_REQUESTS = 2_000
+/** Nodes that only allow tiny ranges can cover a recent gap, not months of blocks. */
+const MAX_SCAN_MS = 20_000
 const MAX_BUSY_RETRIES = 5
 
 export const rpcErrorText = (error: any): string =>
@@ -36,7 +36,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 /**
  * Calls `query(from, to)` over [firstBlock, lastBlock], newest blocks first, handing each batch of
  * logs to `onLogs`. Stops as soon as `onLogs` returns true. Resolves true when it was stopped that
- * way, false when it reached `firstBlock`.
+ * way, false when it reached `firstBlock` or ran out of time (`maxMs`).
  */
 export async function scanLogsNewestFirst<L>({
   firstBlock,
@@ -44,26 +44,25 @@ export async function scanLogsNewestFirst<L>({
   query,
   onLogs,
   retryDelayMs = 400,
+  maxMs = MAX_SCAN_MS,
 }: {
   firstBlock: number
   lastBlock: number
   query: (from: number, to: number) => Promise<L[]>
   onLogs: (logs: L[]) => boolean
   retryDelayMs?: number
+  maxMs?: number
 }): Promise<boolean> {
   let range = FIRST_RANGE
   let to = lastBlock
-  let requests = 0
+  const deadline = Date.now() + maxMs
   let busyRetries = 0
 
   while (to >= firstBlock) {
+    if (Date.now() > deadline) return false
     const ranges: { from: number; to: number }[] = []
     for (let end = to; end >= firstBlock && ranges.length < RANGES_AT_ONCE; end -= range) {
       ranges.push({ from: Math.max(firstBlock, end - range + 1), to: end })
-    }
-    requests += ranges.length
-    if (requests > MAX_REQUESTS) {
-      throw new Error(`Gave up reading events: the RPC only accepts ${range} blocks at a time.`)
     }
 
     let logs: L[]

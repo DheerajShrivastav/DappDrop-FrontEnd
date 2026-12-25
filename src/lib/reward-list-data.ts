@@ -1,8 +1,10 @@
 import 'server-only'
 
+import { prisma } from './prisma'
+import { ParticipantsIncompleteError } from './participants'
 import { filterQualifyingParticipants } from './reward-qualification'
 import { isHumanityVerifiedDurable } from './humanity-service'
-import { ParticipantsIncompleteError, getEntrypointReadContract, readParticipantsForRewardList } from './web3-service'
+import { getEntrypointReadContract, readParticipantsForRewardList } from './web3-service'
 import {
   incompleteParticipantsMessage,
   nobodyQualifiedMessage,
@@ -21,6 +23,22 @@ export class AllocationError extends Error {
 
 type Qualifying = { address: string; tasksCompleted: number }
 
+/** Wallets we signed a completed task for in this campaign. Only candidates: the contract confirms
+ * each one, so rows for another contract's campaign with the same number do no harm. */
+async function attestedWallets(campaignId: number): Promise<string[]> {
+  try {
+    const rows = await prisma.attestationRecord.findMany({
+      where: { campaignId, completed: true },
+      select: { participant: true },
+      distinct: ['participant'],
+    })
+    return rows.map((r) => r.participant)
+  } catch (e) {
+    console.warn('[reward-list] could not read our own records of participants:', e)
+    return []
+  }
+}
+
 /**
  * Who earned a place on this campaign's reward list, for tokens and NFTs alike: every participant
  * the contract counts, minus those who didn't finish every required task, minus (when the campaign
@@ -33,7 +51,7 @@ export async function collectQualifyingWallets(
 ): Promise<{ qualifying: Qualifying[]; excludedForHumanity: string[] }> {
   let participants: Awaited<ReturnType<typeof readParticipantsForRewardList>>
   try {
-    participants = await readParticipantsForRewardList(String(campaignId))
+    participants = await readParticipantsForRewardList(String(campaignId), await attestedWallets(campaignId))
   } catch (e) {
     console.error('[reward-list] could not read every participant:', e)
     throw new AllocationError(

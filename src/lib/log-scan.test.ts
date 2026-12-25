@@ -65,9 +65,19 @@ test('any other failure is a failure', async () => {
   )
 })
 
-test('gives up when the node only accepts tiny ranges over a long history', async () => {
-  const n = node([], 10)
-  await assert.rejects(scanLogsNewestFirst({ firstBlock: 0, lastBlock: 1_000_000, query: n.query, onLogs: () => false }), /10 blocks at a time/)
+test('blocks the node no longer has are a failure at once, not a range to shrink', async () => {
+  let calls = 0
+  const query = async () => {
+    calls += 1
+    throw new Error('pruned history unavailable')
+  }
+  await assert.rejects(scanLogsNewestFirst({ firstBlock: 0, lastBlock: 10, query, onLogs: () => false }), /pruned history/)
+  assert.equal(calls, 1)
+})
+
+test('stops when the time is up, saying it did not get everything', async () => {
+  const query = async () => new Promise<never[]>((resolve) => setTimeout(() => resolve([]), 5))
+  assert.equal(await scanLogsNewestFirst({ firstBlock: 0, lastBlock: 1e9, query, onLogs: () => false, maxMs: 40 }), false)
 })
 
 test('reads the limit from the messages nodes send', () => {

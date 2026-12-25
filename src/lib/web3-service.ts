@@ -24,6 +24,7 @@ import {
   getGraphParticipants,
 } from './graph-service'
 import { scanLogsNewestFirst } from './log-scan'
+import { findAllParticipants } from './participants'
 
 // Extend the Window interface to include ethereum
 declare global {
@@ -2725,11 +2726,18 @@ const DIRECT_READ_CONCURRENCY = 20
  * Multicall3 so a campaign with thousands of participants takes a handful of requests, or call by
  * call where the chain doesn't have it. Throws if any single read fails.
  */
-const readMany = async <T>(target: Contract, fn: string, argLists: unknown[][]): Promise<T[]> => {
+const readMany = async <T>(
+  target: Contract,
+  fn: string,
+  argLists: unknown[][],
+  blockTag: ethers.BlockTag = 'latest',
+): Promise<T[]> => {
   if (argLists.length === 0) return []
   const provider = target.runner as ethers.Provider
   if ((await provider.getCode(MULTICALL3_ADDRESS)) === '0x') {
-    return runWithConcurrency(argLists, DIRECT_READ_CONCURRENCY, (args) => target[fn](...args) as Promise<T>)
+    return runWithConcurrency(argLists, DIRECT_READ_CONCURRENCY, (args) =>
+      target[fn](...args, { blockTag }) as Promise<T>,
+    )
   }
   const multicall = new ethers.Contract(MULTICALL3_ADDRESS, MULTICALL3_ABI, provider)
   const address = await target.getAddress()
@@ -2742,55 +2750,39 @@ const readMany = async <T>(target: Contract, fn: string, argLists: unknown[][]):
         allowFailure: false,
         callData: target.interface.encodeFunctionData(fn, args),
       })),
+      { blockTag },
     )
     return returned.map((r) => target.interface.decodeFunctionResult(fn, r.returnData)[0] as T)
   })
   return results.flat()
 }
 
-/** Fewer participants were found than the contract counts, so nothing may be built from them. */
-export class ParticipantsIncompleteError extends Error {
-  constructor(
-    readonly found: number,
-    readonly total: number,
-  ) {
-    super(`Found ${found} of ${total} participants.`)
-    this.name = 'ParticipantsIncompleteError'
-  }
-}
-
 /**
- * Every participant of a campaign, from the contract's own events. Reads newest first and stops
- * once it has as many wallets as the contract counts (participants are never removed), so `known`
- * wallets from an earlier complete read save most of the work. Throws when the events can't be
- * read or don't add up to the contract's count.
+ * Every participant of a campaign: the candidates the contract confirms, plus whoever is missing
+ * from its events (see findAllParticipants). The count and the confirmations are read at one block,
+ * so a wallet joining meanwhile can't make them disagree. Throws when they don't add up.
  */
-const readParticipantAddressesFromLogs = async (
+const readAllParticipantAddresses = async (
   campaignId: string,
-  known: string[] = [],
+  candidates: string[],
 ): Promise<string[]> => {
   const c = getEntrypointReadContract()
-  const latestBlock = await (c.runner as ethers.Provider).getBlockNumber()
-  const total = Number(
-    (await c.getCampaign(campaignId, { blockTag: latestBlock })).totalParticipants,
-  )
-  const found = new Set(known)
-  if (found.size >= total) return Array.from(found)
-
+  const blockTag = await (c.runner as ethers.Provider).getBlockNumber()
+  const { totalParticipants } = await c.getCampaign(campaignId, { blockTag })
   const filter = c.filters.ParticipantTaskCompleted(campaignId)
-  await scanLogsNewestFirst({
-    firstBlock: config.addresses.deployBlock,
-    lastBlock: latestBlock,
-    query: (from, to) => c.queryFilter(filter, from, to),
-    onLogs: (logs) => {
-      for (const log of logs) {
-        found.add((log as ethers.EventLog).args.participant.toLowerCase())
-      }
-      return found.size >= total
-    },
+  return findAllParticipants({
+    candidates,
+    total: Number(totalParticipants),
+    confirm: (wallets) =>
+      readMany<boolean>(c, 'hasParticipated', wallets.map((w) => [campaignId, w]), blockTag),
+    scan: (add) =>
+      scanLogsNewestFirst({
+        firstBlock: config.addresses.deployBlock,
+        lastBlock: blockTag,
+        query: (from, to) => c.queryFilter(filter, from, to),
+        onLogs: (logs) => add(logs.map((log) => (log as ethers.EventLog).args.participant)),
+      }),
   })
-  if (found.size < total) throw new ParticipantsIncompleteError(found.size, total)
-  return Array.from(found)
 }
 
 // Function to get basic participant addresses for a campaign. Throws when they can't be read:
@@ -2811,7 +2803,7 @@ export const getCampaignParticipantAddresses = async (
 
   const inFlight = (async () =>
     (await getGraphParticipantAddresses(campaignId)) ??
-    readParticipantAddressesFromLogs(campaignId, cached?.addresses))()
+    readAllParticipantAddresses(campaignId, cached?.addresses ?? []))()
   participantAddressesCache.set(cacheKey, {
     addresses: cached?.addresses ?? [],
     updatedAt: cached?.updatedAt ?? 0,
@@ -2830,23 +2822,19 @@ export const getCampaignParticipantAddresses = async (
 }
 
 /**
- * Every participant with the tasks they have completed, for building a reward list. The indexer
- * only supplies wallet addresses, and only when it has as many as the contract counts; otherwise
- * they come from the contract's events. What each wallet completed is always read from the
- * contract. Throws rather than returning an incomplete answer, and never uses a cache.
+ * Every participant with the tasks they have completed, for building a reward list. Wallets come
+ * from the indexer and from `candidates` (the caller's own records), the contract confirms each
+ * one, and its events fill in whoever is still missing. What each wallet completed is always read
+ * from the contract. Throws rather than returning an incomplete answer, and never uses a cache.
  */
 export const readParticipantsForRewardList = async (
   campaignId: string,
+  candidates: string[],
 ): Promise<{ address: string; completed: boolean[]; tasksCompleted: number }[]> => {
   const c = getEntrypointReadContract()
-  const onChain = await c.getCampaign(campaignId)
-  const taskCount: number = onChain.tasks.length
-
-  const indexed = new Set((await getGraphParticipantAddresses(campaignId)) ?? [])
-  const addresses =
-    indexed.size === Number(onChain.totalParticipants)
-      ? Array.from(indexed)
-      : await readParticipantAddressesFromLogs(campaignId)
+  const taskCount: number = (await c.getCampaign(campaignId)).tasks.length
+  const indexed = (await getGraphParticipantAddresses(campaignId)) ?? []
+  const addresses = await readAllParticipantAddresses(campaignId, [...indexed, ...candidates])
 
   const flags = await readMany<boolean>(
     c,
