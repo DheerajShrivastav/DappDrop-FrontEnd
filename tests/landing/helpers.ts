@@ -47,13 +47,16 @@ async function switchTheme(page: Page, theme: Theme) {
 export async function axe(page: Page, { settle = false } = {}) {
   // Mid-fade, axe measures blended colours. Colour transitions always finish first; `settle` also
   // waits for the opening animation of a dialog. Endless ones (a spinner) and scroll-linked ones
-  // have no finite end, so they are never waited for.
+  // have no finite end, so they are never waited for. Nor are those on elements that aren't rendered:
+  // inside a closed <details> a transition can start, but the browser never plays it to its end.
   await page.evaluate(async (all) => {
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
     await Promise.all(
       document
         .getAnimations()
-        .filter((a) => (all || a instanceof CSSTransition) && Number.isFinite(a.effect?.getComputedTiming().endTime ?? Infinity))
+        .filter((a) => all || a instanceof CSSTransition)
+        .filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime ?? Infinity))
+        .filter((a) => (a.effect as KeyframeEffect).target?.checkVisibility())
         .map((a) => a.finished.catch(() => undefined)),
     )
   }, settle)
