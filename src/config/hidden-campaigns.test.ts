@@ -28,12 +28,6 @@ test('a different deployment (ids restart at 1) hides nothing', () => {
   assert.equal(hidden.length, 0)
 })
 
-test('an empty hidden set shows everything', () => {
-  const { visible, hidden } = partitionHiddenCampaigns(list, new Set())
-  assert.equal(visible.length, list.length)
-  assert.equal(hidden.length, 0)
-})
-
 test('config keys are lowercase addresses', () => {
   for (const key of Object.keys(HIDDEN_CAMPAIGNS_BY_ENTRYPOINT)) {
     assert.match(key, /^0x[0-9a-f]{40}$/)

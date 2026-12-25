@@ -4,36 +4,16 @@
  *   GATES_DEV_URL=http://localhost:3200 npx playwright test app-recording
  */
 import { test, expect, type Page } from '@playwright/test'
+import { DESKTOP, DEV, expectAccessible } from './helpers'
 
-const AXE = require.resolve('axe-core/axe.min.js')
-const DEV = process.env.GATES_DEV_URL
-const THEMES = ['obsidian', 'porcelain'] as const
+const PHONE_390 = { width: 390, height: 844 }
 
-async function open(page: Page, state: string, { theme = 'obsidian', width = 1440, height = 900 } = {}) {
-  await page.addInitScript((t) => localStorage.setItem('dd-theme', t), theme)
-  await page.setViewportSize({ width, height })
+async function open(page: Page, state: string) {
+  await page.setViewportSize(DESKTOP)
   await page.goto(`${DEV}/_dev/campaign?state=${state}`, { waitUntil: 'load', timeout: 120_000 })
   await page.locator('.cp-row').first().waitFor({ timeout: 60_000 })
   await page.waitForFunction(() => !document.querySelector('main [aria-busy="true"]'), null, { timeout: 30_000 }).catch(() => {})
   await page.evaluate(() => document.fonts.ready)
-}
-
-async function axe(page: Page) {
-  // Let a dialog's opening animation finish: mid-fade, axe measures blended colours.
-  await page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime ?? Infinity))
-        .map((a) => a.finished.catch(() => undefined)),
-    ),
-  )
-  await page.addScriptTag({ path: AXE })
-  return page.evaluate(async () => {
-    // @ts-expect-error axe is injected above
-    const r = await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] } })
-    return r.violations.map((v: { id: string; nodes: { target: string[] }[] }) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)
-  })
 }
 
 test.describe('a checked task that isn’t recorded yet (dev server)', () => {
@@ -41,18 +21,15 @@ test.describe('a checked task that isn’t recorded yet (dev server)', () => {
   test.describe.configure({ timeout: 180_000 })
 
   for (const state of ['p-recording', 'p-record-from-wallet']) {
-    for (const theme of THEMES) {
-      for (const [width, height] of [[390, 844], [1440, 900]]) {
-        test(`${state} · ${theme} · ${width} px: axe 0, no horizontal scroll, 44 px buttons`, async ({ page }) => {
-          await open(page, state, { theme, width, height })
-          expect(await axe(page)).toEqual([])
-          expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
-          const dialog = page.getByRole('alertdialog')
-          const buttons = (await dialog.count()) ? dialog.getByRole('button') : page.getByRole('button', { name: /^Check again/ })
-          for (const b of await buttons.all()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44)
-        })
+    test(`${state}: axe 0, no horizontal scroll and 44 px buttons, both themes, 390 and 1440 px`, async ({ page }) => {
+      await open(page, state)
+      for (const size of [PHONE_390, DESKTOP]) {
+        await expectAccessible(page, { sizes: [size], settle: true })
+        const dialog = page.getByRole('alertdialog')
+        const buttons = (await dialog.count()) ? dialog.getByRole('button') : page.getByRole('button', { name: /^Check again/ })
+        for (const b of await buttons.all()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44)
       }
-    }
+    })
   }
 
   test('still being recorded: the row says so, that it is free, and how to look again', async ({ page }) => {
