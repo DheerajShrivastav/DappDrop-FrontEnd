@@ -1,5 +1,5 @@
 // src/app/api/verify-humanity/route.ts
-import { NextResponse } from 'next/server'
+import { after, NextResponse } from 'next/server'
 import { attestAndRespond } from '@/lib/attest-response'
 import { DEFAULT_PRESET, extraPresets, getPresetConfig, isValidPreset } from '@/lib/humanity-presets'
 import { checkHumanity, isUserVerified, type HumanityRefusal } from '@/lib/humanity-service'
@@ -8,6 +8,9 @@ import { prisma } from '@/lib/prisma'
 import { requireSessionWallet, resolveCanonicalTask, walletMismatchResponse } from '@/lib/task-verification-auth'
 import { validateWalletAddress } from '@/lib/validation-utils'
 import { hasCompletedTaskOnChain } from '@/lib/web3-service'
+
+/** Seconds. The answer waits for the transaction that records the named task. */
+export const maxDuration = 60
 
 /** What the person reads when a check doesn't count. The 409s never say which other wallet. */
 const REFUSALS: Record<HumanityRefusal, { status: number; message: string }> = {
@@ -113,8 +116,11 @@ export async function POST(request: Request) {
     }
 
     const recorded = task && (await recordTask(task, wallet, extras))
-    const others = await autoAttestHumanityTasksForWallet(wallet, task)
-    if (others.errors.length > 0) console.warn('Auto-attest partial failures:', others.errors)
+    // Campaigns joined earlier don't hold up the answer.
+    after(async () => {
+      const others = await autoAttestHumanityTasksForWallet(wallet, task)
+      if (others.errors.length > 0) console.warn('Auto-attest partial failures:', others.errors)
+    })
 
     return NextResponse.json({
       success: true,

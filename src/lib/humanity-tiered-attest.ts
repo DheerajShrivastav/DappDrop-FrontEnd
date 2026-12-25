@@ -24,8 +24,8 @@ import { hasCompletedTaskOnChain, getEntrypointReadContract } from './web3-servi
  * (the contract adds it, up to the campaign's participant limit), and joining is the person's
  * choice. The campaign they ran the check from is recorded by the route itself.
  *
- * Scope is bounded to keep this cheap and safe to run inline in the OAuth callback response:
- * only campaigns that are (a) humanity-gated (CampaignCache.humanityGated) AND (b) have an
+ * Scope is bounded to keep this cheap (the route runs it once its answer is sent): only
+ * campaigns that are (a) humanity-gated (CampaignCache.humanityGated) AND (b) have an
  * actual HUMANITY_VERIFICATION task in CampaignTaskMetadata, both known from the DB, and then
  * (c) joined on-chain. Tasks that ask for more than the human check are skipped: what passed here
  * doesn't cover them. Whether the campaign ended up tiered vs Merkle doesn't need
