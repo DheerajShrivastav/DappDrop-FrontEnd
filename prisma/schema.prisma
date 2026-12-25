@@ -350,8 +350,8 @@ model NFTDeposit {
   standard     String // 'ERC721' | 'ERC1155'
   tokenId      String
   amount       String // '1' for ERC721 (fixed convention), quantity for ERC1155
-  // Consumed by an allocation entry — round-robin bookkeeping so re-proposing doesn't hand the
-  // same item to two different wallets across proposal versions.
+  // No longer read or written: which items can still be given out is read from the contract
+  // (src/lib/nft-allocation.ts). Kept so the column doesn't have to be dropped.
   allocated Boolean @default(false)
 
   createdAt DateTime @default(now())

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { verifyWalletSession } from '@/app/lib/dal'
 import { checkCampaignHost, hostCheckUnavailableResponse } from '@/lib/require-host'
-import { getLatestNFTAllocation, getPublishedNFTAllocation } from '@/lib/nft-allocation'
+import { getLatestNFTAllocation, getNFTAllocationClaimState, getPublishedNFTAllocation } from '@/lib/nft-allocation'
 
 function serializeTree(tree: NonNullable<Awaited<ReturnType<typeof getLatestNFTAllocation>>>) {
   return {
@@ -55,7 +55,7 @@ export async function GET(
     }
     return NextResponse.json(
       {
-        allocation: serializeTree(tree),
+        allocation: { ...serializeTree(tree), ...(await getNFTAllocationClaimState(tree)) },
         public: false,
         livePublishedVersion: published?.version ?? null,
       },

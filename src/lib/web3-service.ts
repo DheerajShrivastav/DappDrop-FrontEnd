@@ -2865,6 +2865,68 @@ export const readParticipantsForRewardList = async (
 export const readERC20Claimed = async (campaignId: string, wallets: string[]): Promise<boolean[]> =>
   readMany<boolean>(getEntrypointReadContract(), 'hasClaimedERC20', wallets.map((w) => [campaignId, w]))
 
+/** Which of these reward-list leaves have been claimed on the campaign's NFT module. */
+export const readNFTLeavesClaimed = async (
+  moduleAddress: string,
+  campaignId: string,
+  leaves: string[],
+): Promise<boolean[]> =>
+  readMany<boolean>(
+    getNFTSettlementModuleContract(moduleAddress, getEntrypointReadContract().runner!),
+    'isNFTLeafClaimed',
+    leaves.map((leaf) => [campaignId, leaf]),
+  )
+
+/** Which of these deposited NFTs the contract still holds for the campaign, in full. */
+export const readNFTsHeld = async (
+  moduleAddress: string,
+  campaignId: string,
+  items: { tokenAddress: string; standard: string; tokenId: string; amount: string }[],
+): Promise<boolean[]> => {
+  const c = getNFTSettlementModuleContract(moduleAddress, getEntrypointReadContract().runner!)
+  const args = (i: (typeof items)[number]) => [campaignId, i.tokenAddress, i.tokenId]
+  const is721 = (i: (typeof items)[number]) => i.standard === 'ERC721'
+  const [held721, held1155] = await Promise.all([
+    readMany<boolean>(c, 'isERC721Escrowed', items.filter(is721).map(args)),
+    readMany<bigint>(c, 'getERC1155Escrowed', items.filter((i) => !is721(i)).map(args)),
+  ])
+  let a = 0
+  let b = 0
+  return items.map((i) => (is721(i) ? held721[a++] : held1155[b++] >= BigInt(i.amount)))
+}
+
+/**
+ * The wallets that received these NFTs, from the module's claim events. Throws unless every one
+ * of them is accounted for.
+ */
+export const readNFTRecipientsFromLogs = async (
+  moduleAddress: string,
+  campaignId: string,
+  items: { tokenAddress: string; tokenId: string }[],
+): Promise<string[]> => {
+  const provider = getEntrypointReadContract().runner as ethers.Provider
+  const c = getNFTSettlementModuleContract(moduleAddress, provider)
+  const key = (token: string, tokenId: string | bigint) => `${token.toLowerCase()}:${tokenId}`
+  const missing = new Set(items.map((i) => key(i.tokenAddress, i.tokenId)))
+  const wallets = new Set<string>()
+  const filter = c.filters.NFTRewardClaimed(campaignId)
+  const complete = await scanLogsNewestFirst({
+    firstBlock: config.addresses.deployBlock,
+    lastBlock: await provider.getBlockNumber(),
+    query: (from, to) => c.queryFilter(filter, from, to),
+    onLogs: (logs) => {
+      for (const log of logs) {
+        const { account, token, tokenId } = (log as ethers.EventLog).args
+        wallets.add(account.toLowerCase())
+        missing.delete(key(token, tokenId))
+      }
+      return missing.size === 0
+    },
+  })
+  if (!complete) throw new Error(`No claim event found for ${missing.size} NFT(s) that left the contract.`)
+  return Array.from(wallets)
+}
+
 export const getCampaignParticipants = async (
   campaign: Campaign,
 ): Promise<ParticipantData[]> => {
