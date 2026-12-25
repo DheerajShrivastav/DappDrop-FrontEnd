@@ -287,7 +287,7 @@ const FIXTURES: Record<string, Fixture> = {
     connected: true,
     joined: true,
     userTasks: done(['t1']),
-    taskNotes: { t3: 'Your task is checked, but not recorded yet.' },
+    taskNotes: { t3: 'This task isn’t recorded yet.' },
     recordQuestion: notRecordedMessage('limit-total'),
   },
   'p-pay': {

@@ -180,7 +180,8 @@ export async function longestPassing<T>(items: T[], passes: (part: T[]) => Promi
 }
 
 // ---------------------------------------------------------------------------
-// What the participant is told when a checked task isn't recorded yet
+// What the participant is told when a task isn't recorded yet (self-reported ones aren't checked,
+// so the words don't say they were)
 // ---------------------------------------------------------------------------
 
 /** We can't pay for it, so the participant may choose to. */
@@ -198,8 +199,8 @@ const PARTICIPANT_CAN_SEND: Record<string, string> = {
 /** The contract wouldn't take it from anyone's wallet right now. */
 const NOBODY_CAN_SEND: Record<string, string> = {
   paused:
-    'Your task is checked and saved, but DappDrop is paused for maintenance, so it can’t be recorded yet. Check again later. It’s free.',
-  signer: 'Your task is checked, but DappDrop can’t record it right now. Check again later. It’s free.',
+    'Your task is saved, but DappDrop is paused for maintenance, so it can’t be recorded yet. Check again later. It’s free.',
+  signer: 'DappDrop can’t record this task right now. Check again later. It’s free.',
 }
 
 export const participantCanSend = (reason: string | null | undefined): boolean =>
@@ -210,6 +211,6 @@ export function notRecordedMessage(reason: string | null | undefined): string {
   return (
     PARTICIPANT_CAN_SEND[reason ?? ''] ??
     NOBODY_CAN_SEND[reason ?? ''] ??
-    'Your task is checked and still being recorded. Check again in a minute. It’s free.'
+    'This task is still being recorded. Check again in a minute. It’s free.'
   )
 }

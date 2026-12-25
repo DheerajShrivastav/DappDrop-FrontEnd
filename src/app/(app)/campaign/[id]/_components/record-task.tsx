@@ -34,9 +34,9 @@ export function useRecordTask(campaignId: string) {
     result: Partial<Pick<PaymentVerifyResult, 'attested' | 'submitted' | 'attestation' | 'message'>>,
   ) => {
     if (!result.attested || result.submitted) return
-    const { attestation, message = 'Your task is checked, but not recorded yet. Check again in a minute.' } = result
+    const { attestation, message = 'This task isn’t recorded yet. Check again in a minute.' } = result
     if (!attestation?.signature) throw new NotRecordedYetError(message)
-    if (!(await ask(message))) throw new NotRecordedYetError('Your task is checked, but not recorded yet.')
+    if (!(await ask(message))) throw new NotRecordedYetError('This task isn’t recorded yet.')
     try {
       await submitAttestationFromWallet(
         campaignId,
@@ -47,7 +47,7 @@ export function useRecordTask(campaignId: string) {
         attestation.signature,
       )
     } catch (e) {
-      throw new NotRecordedYetError(`Your task is checked, but not recorded yet. ${mapContractRevertToMessage(e)}`)
+      throw new NotRecordedYetError(`This task isn’t recorded yet. ${mapContractRevertToMessage(e)}`)
     }
   }
 

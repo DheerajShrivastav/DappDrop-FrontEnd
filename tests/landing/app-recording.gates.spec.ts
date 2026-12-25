@@ -55,11 +55,11 @@ test.describe('a checked task that isn’t recorded yet (dev server)', () => {
     }
   }
 
-  test('still being recorded: the row says it is checked, free, and how to look again', async ({ page }) => {
+  test('still being recorded: the row says so, that it is free, and how to look again', async ({ page }) => {
     await open(page, 'p-recording')
     const row = page.locator('[data-task-state="waiting"]')
     await expect(row).toHaveCount(1)
-    await expect(row).toContainText('Your task is checked and still being recorded. Check again in a minute. It’s free.')
+    await expect(row).toContainText('This task is still being recorded. Check again in a minute. It’s free.')
     await expect(row.getByRole('button', { name: 'Check again: Follow @example on X' })).toBeEnabled()
     await expect(row).not.toContainText('Couldn’t verify')
     await expect(page.getByRole('alertdialog')).toHaveCount(0)
@@ -74,7 +74,7 @@ test.describe('a checked task that isn’t recorded yet (dev server)', () => {
     await dialog.getByRole('button', { name: 'Not now' }).click()
     await expect(dialog).toHaveCount(0)
     const row = page.locator('[data-task-state="waiting"]')
-    await expect(row).toContainText('Your task is checked, but not recorded yet.')
+    await expect(row).toContainText('This task isn’t recorded yet.')
     await expect(row.getByRole('button', { name: /^Check again/ })).toBeEnabled()
   })
 })
