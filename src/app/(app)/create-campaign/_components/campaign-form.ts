@@ -6,6 +6,7 @@ import type { TaskType } from '@/lib/types'
 import { claims } from '@/config/claims'
 import { normalizeRequiredText, normalizeXHandle, parseXPostUrl, X_REQUIRED_TEXT_MAX } from '@/lib/x-task-fields'
 import { normalizeDiscordInvite, normalizeTelegramInvite } from '@/lib/invite-links'
+import { extractFileKeyFromUrl, isHttpsUrl } from '@/lib/cover-image'
 
 /**
  * The wizard's form model: the zod schema, its value type and the task-type list. Moved out of
@@ -186,7 +187,13 @@ export const campaignSchema = z.object({
     .string()
     .min(50, 'Detailed description must be at least 50 characters long.'),
   dates: campaignDatesSchema,
-  imageUrl: z.string().url('Please enter a valid image URL.'),
+  // A pasted link. An upload is kept next to the form with its token (`cover` in
+  // create-campaign.tsx), so a link to an uploaded file can't be saved from here.
+  imageUrl: z
+    .string()
+    .url('Please enter a valid image URL.')
+    .refine(isHttpsUrl, 'Use a link that starts with https://')
+    .refine((url) => !extractFileKeyFromUrl(url), 'Upload this image instead, or paste a link from another site.'),
   // Per-campaign sybil-gating toggle (docs/HUMANITY_GATING.md). No contract field — an
   // off-chain policy flag consumed by the allocation pipeline at tree-build time.
   humanityGated: z.boolean().default(false),

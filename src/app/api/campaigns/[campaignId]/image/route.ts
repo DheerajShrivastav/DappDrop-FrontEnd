@@ -3,6 +3,7 @@ import type { CampaignCache } from '@prisma/client'
 import { UTApi } from 'uploadthing/server'
 import config from '@/app/config'
 import { verifyWalletSession } from '@/app/lib/dal'
+import { extractFileKeyFromUrl, isHttpsUrl } from '@/lib/cover-image'
 import { prisma } from '@/lib/prisma'
 import {
   checkCampaignHost,
@@ -10,7 +11,7 @@ import {
   ONCHAIN_STATUS_DRAFT,
   type HostCheck,
 } from '@/lib/require-host'
-import { extractFileKeyFromUrl } from '@/lib/uploadthing'
+import { isUploadTokenValid } from '@/lib/upload-token'
 import { getEntrypointReadContract } from '@/lib/web3-service'
 
 const utapi = new UTApi()
@@ -34,22 +35,21 @@ function refusal(check: Exclude<HostCheck, { kind: 'host' }>): NextResponse {
 const isCurrentDeployment = (row: CampaignCache): boolean =>
   row.contractAddress.toLowerCase() === config.campaignFactoryAddress.toLowerCase()
 
-function isHttpsUrl(value: string): boolean {
-  try {
-    return new URL(value).protocol === 'https:'
-  } catch {
-    return false
-  }
-}
-
-/** Remove a cover file that is no longer shown. Never fails the request: the row is saved. */
-async function deleteCoverFile(url: string): Promise<void> {
-  const fileKey = extractFileKeyFromUrl(url)
+/**
+ * Remove the uploaded cover this campaign no longer shows, unless another campaign shows it too.
+ * Never fails the request: by now the row is saved.
+ */
+async function deleteReplacedCover(row: CampaignCache): Promise<void> {
+  const fileKey = row.imageUrl && extractFileKeyFromUrl(row.imageUrl)
   if (!fileKey) return
   try {
-    await utapi.deleteFiles(fileKey)
+    const shownElsewhere = await prisma.campaignCache.findFirst({
+      where: { id: { not: row.id }, imageUrl: { contains: fileKey } },
+      select: { id: true },
+    })
+    if (!shownElsewhere) await utapi.deleteFiles(fileKey)
   } catch (e) {
-    console.warn('[campaign-image] could not delete a replaced cover file:', e)
+    console.warn('[campaign-image] could not delete a replaced cover:', e)
   }
 }
 
@@ -69,6 +69,7 @@ export async function POST(
 
     const {
       imageUrl,
+      uploadToken,
       shortDescription,
       longDescription,
       rewardType,
@@ -97,6 +98,20 @@ export async function POST(
     const row = await prisma.campaignCache.findFirst({ where: { campaignId } })
     const saved = row && isCurrentDeployment(row) ? row : null
 
+    // An uploaded file can be the cover only of its uploader's campaigns, which is also what lets
+    // us delete the file when the cover changes. A link to any other site needs no token.
+    const fileKey = extractFileKeyFromUrl(imageUrl)
+    if (
+      fileKey &&
+      imageUrl !== saved?.imageUrl &&
+      !isUploadTokenValid(uploadToken, fileKey, host.walletAddress)
+    ) {
+      return NextResponse.json(
+        { error: 'This image was uploaded by another wallet. Upload it yourself, or use a link from another site.' },
+        { status: 403 },
+      )
+    }
+
     // Participants join on these terms, so they are fixed once the campaign opens.
     const current = saved ?? POLICY_DEFAULTS
     const next = { ...current, ...metadataFields }
@@ -116,8 +131,8 @@ export async function POST(
         where: { id: saved.id },
         data: { imageUrl, ...metadataFields, lastSyncedAt: new Date() },
       })
-      if (saved.imageUrl && extractFileKeyFromUrl(saved.imageUrl) !== extractFileKeyFromUrl(imageUrl)) {
-        await deleteCoverFile(saved.imageUrl)
+      if (saved.imageUrl && extractFileKeyFromUrl(saved.imageUrl) !== fileKey) {
+        await deleteReplacedCover(saved)
       }
     } else {
       let onChain
@@ -240,7 +255,7 @@ export async function DELETE(
       where: { id: row.id },
       data: { imageUrl: null, lastSyncedAt: new Date() },
     })
-    await deleteCoverFile(row.imageUrl)
+    await deleteReplacedCover(row)
 
     return NextResponse.json({ success: true, message: 'Image deleted successfully' })
   } catch (error) {

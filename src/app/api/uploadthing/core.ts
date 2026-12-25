@@ -1,6 +1,7 @@
 import { createUploadthing, type FileRouter } from 'uploadthing/next'
 import { UploadThingError } from 'uploadthing/server'
 import { verifyWalletSession } from '@/app/lib/dal'
+import { createUploadToken } from '@/lib/upload-token'
 
 const f = createUploadthing()
 
@@ -15,13 +16,11 @@ export const ourFileRouter = {
         throw new UploadThingError('Sign in with your wallet to upload an image.')
       }
     })
-    .onUploadComplete(async ({ metadata, file }) => {
-      console.log('✅ Upload complete for wallet:', metadata.walletAddress)
-      console.log('📁 File URL:', file.ufsUrl)
-      console.log('📁 File key:', file.key)
-
-      return { url: file.ufsUrl, uploadedBy: metadata.walletAddress }
-    }),
+    .onUploadComplete(async ({ metadata, file }) => ({
+      url: file.ufsUrl,
+      // Shows later that this wallet uploaded the file, which saving or deleting it needs.
+      token: createUploadToken(file.key, metadata.walletAddress),
+    })),
 } satisfies FileRouter
 
 export type OurFileRouter = typeof ourFileRouter

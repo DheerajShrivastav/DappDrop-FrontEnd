@@ -12,12 +12,15 @@ import { cn } from '@/lib/utils'
 // client too so an oversized or non-image file is rejected before anything is sent.
 const MAX_FILE_SIZE = 4 * 1024 * 1024
 
+/** An uploaded file, with the token that shows the server this wallet uploaded it. */
+export type UploadedImage = { url: string; token: string }
+
 interface CampaignImageUploadProps {
   /** The connected wallet. Uploading needs its sign-in session. */
   address: string | null
   /** The current image URL, shown as a preview. Pass null/undefined for the empty dropzone. */
   value?: string | null
-  onUploadComplete?: (url: string) => void
+  onUploadComplete?: (image: UploadedImage) => void
   /** When provided, the preview gets a Remove action that calls this. */
   onRemove?: () => void
   className?: string
@@ -61,11 +64,12 @@ export function CampaignImageUpload({
     },
     onUploadProgress: setProgress,
     onClientUploadComplete: (res) => {
-      const imageUrl = res?.[0]?.url
-      if (!imageUrl) {
+      // What onUploadComplete in api/uploadthing/core.ts returned.
+      const image = res?.[0]?.serverData
+      if (!image?.url || !image.token) {
         toast({
           title: 'Upload failed',
-          description: 'No file URL returned',
+          description: 'The image didn’t reach us. Choose it again.',
           variant: 'destructive',
         })
         return
@@ -74,7 +78,7 @@ export function CampaignImageUpload({
         title: 'Image uploaded',
         description: 'Image ready to be saved with campaign',
       })
-      onUploadComplete?.(imageUrl)
+      onUploadComplete?.(image)
     },
     onUploadError: (error) => {
       toast({

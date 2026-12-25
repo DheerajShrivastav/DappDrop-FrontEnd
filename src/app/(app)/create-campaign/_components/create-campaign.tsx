@@ -10,7 +10,7 @@ import { OptionCards } from '@/components/option-cards'
 import { RewardTokenStatus, tokenVerdict } from '@/components/reward-token-status'
 import { NftTokenTable } from '@/components/nft-token-table'
 import { TierSummary, type TierFooter } from '@/components/tier-summary'
-import { CampaignImageUpload } from '@/components/campaign-image-upload'
+import { CampaignImageUpload, type UploadedImage } from '@/components/campaign-image-upload'
 import { useRewardTokenCheck } from '@/hooks/use-reward-token-check'
 import {
   MAX_TIERS,
@@ -186,7 +186,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
     category: string
   } | null>(fixture?.generationError ?? null)
   const [aiPrompt, setAiPrompt] = useState(fixture?.aiPrompt ?? '')
-  const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null)
+  const [uploadedImage, setUploadedImage] = useState<(UploadedImage & { wallet: string | null }) | null>(null)
   const [campaignCreated, setCampaignCreated] = useState(fixture?.campaignCreated ?? false)
   // v0.6.0 Draft flow: creation is a multi-tx sequence (createCampaign -> batchAddTasks ->
   // configureERC20Reward -> fund -> setMaxParticipants), always landing in Draft. Opening is
@@ -223,7 +223,10 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
   const router = useRouter()
   const { toast } = useToast()
   const { address, isConnected, role, checkRoles } = wallet
-  const uploadedImageUrlRef = useRef<string | null>(null)
+  // The uploaded cover. Only the wallet that uploaded it can save it, so it doesn't follow the host
+  // to another wallet.
+  const cover = uploadedImage?.wallet === address ? uploadedImage : null
+  const uploadedImageRef = useRef<UploadedImage | null>(null)
   const campaignCreatedRef = useRef(false)
 
   // The Schedule field's input model. `dates` (what the schema validates and submit sends) is
@@ -703,7 +706,8 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            imageUrl: data.imageUrl || PLACEHOLDER_IMAGE_URL,
+            imageUrl: cover?.url ?? data.imageUrl,
+            uploadToken: cover?.token,
             shortDescription: data.shortDescription || '',
             longDescription: data.description || '',
             rewardType: data.reward.type,
@@ -871,23 +875,15 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
       })
     } catch (e) {
       setCreationProgress(null)
-      // Error toast is already shown by the underlying web3-service call. Only clean up the
-      // uploaded image if we never got as far as creating the on-chain campaign — once it
-      // exists, the image is legitimately attached to it even if a later step failed.
-      if (
-        !campaignId &&
-        uploadedImageUrl &&
-        uploadedImageUrl !== PLACEHOLDER_IMAGE_URL
-      ) {
-        cleanupOrphanedImage(uploadedImageUrl)
-      }
+      // Error toast is already shown by the underlying web3-service call. An uploaded image stays:
+      // the form still shows it, and clicking Create again uses it.
     } finally {
       setIsLoading(false)
     }
   }
   useEffect(() => {
-    uploadedImageUrlRef.current = uploadedImageUrl
-  }, [uploadedImageUrl])
+    uploadedImageRef.current = uploadedImage
+  }, [uploadedImage])
 
   // FR-H5: read live whether a protocol fee module is registered, so the funding
   // itemization on the review step is honest rather than hardcoded.
@@ -905,46 +901,19 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
     campaignCreatedRef.current = campaignCreated
   }, [campaignCreated])
 
-  // Cleanup orphaned image when component unmounts without successful campaign creation
+  // Leaving without creating the campaign: delete the image that was uploaded for it. Refs, because
+  // this has to see the latest values, not the ones from the first render.
   useEffect(() => {
     return () => {
-      // Only cleanup if campaign was NOT successfully created
-      // IMPORTANT: Use ref to get the latest value, not the stale closure value
-      if (campaignCreatedRef.current) {
-        console.log(
-          '✅ Campaign was created successfully, skipping image cleanup',
-        )
-        return
-      }
-
-      // If user navigates away and there's an uploaded image that wasn't used
-      const imageUrl = uploadedImageUrlRef.current || form.getValues('imageUrl')
-      if (
-        imageUrl &&
-        imageUrl !== PLACEHOLDER_IMAGE_URL &&
-        imageUrl.includes('utfs.io')
-      ) {
-        // Only cleanup if it's an UploadThing URL (not external URL)
-        console.log('🗑️ Cleaning up orphaned image on unmount:', imageUrl)
-        cleanupOrphanedImage(imageUrl)
-      }
-    }
-  }, [])
-
-  const cleanupOrphanedImage = async (imageUrl: string) => {
-    try {
-      console.log('🗑️ Cleaning up orphaned image:', imageUrl)
-      await fetch('/api/uploadthing/cleanup', {
+      if (campaignCreatedRef.current || !uploadedImageRef.current) return
+      const { url, token } = uploadedImageRef.current
+      fetch('/api/uploadthing/cleanup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageUrl }),
-      })
-      console.log('✅ Orphaned image cleaned up')
-    } catch (error) {
-      // Silently fail - this is a cleanup operation
-      console.warn('⚠️ Failed to cleanup orphaned image:', error)
+        body: JSON.stringify({ imageUrl: url, uploadToken: token }),
+      }).catch((error) => console.warn('Failed to clean up the uploaded image:', error))
     }
-  }
+  }, [])
 
   const nextStep = async () => {
     let fieldsToValidate:
@@ -1380,13 +1349,13 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                               {/* The placeholder is the form's "no image" value, so it renders as the empty dropzone. */}
                               <CampaignImageUpload
                                 address={address}
-                                value={uploadedImageUrl || (field.value !== PLACEHOLDER_IMAGE_URL && isHttpUrl(field.value) ? field.value : null)}
-                                onUploadComplete={(url) => {
-                                  setUploadedImageUrl(url)
-                                  form.setValue('imageUrl', url, { shouldValidate: true })
+                                value={cover?.url ?? (field.value !== PLACEHOLDER_IMAGE_URL && isHttpUrl(field.value) ? field.value : null)}
+                                onUploadComplete={(image) => {
+                                  setUploadedImage({ ...image, wallet: address })
+                                  form.setValue('imageUrl', PLACEHOLDER_IMAGE_URL, { shouldValidate: true })
                                 }}
                                 onRemove={() => {
-                                  setUploadedImageUrl(null)
+                                  setUploadedImage(null)
                                   form.setValue('imageUrl', PLACEHOLDER_IMAGE_URL, { shouldValidate: true })
                                 }}
                               />
@@ -1394,11 +1363,11 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                                 {...p}
                                 placeholder="Or paste an image URL"
                                 {...field}
-                                value={uploadedImageUrl || (field.value === PLACEHOLDER_IMAGE_URL ? '' : field.value)}
+                                value={cover?.url ?? (field.value === PLACEHOLDER_IMAGE_URL ? '' : field.value)}
                                 onChange={(e) => {
                                   // Clearing the input means "no image", not an invalid URL.
                                   field.onChange(e.target.value.trim() || PLACEHOLDER_IMAGE_URL)
-                                  setUploadedImageUrl(null)
+                                  setUploadedImage(null)
                                 }}
                               />
                             </div>
@@ -1830,7 +1799,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                 {step === 4 &&
                   (() => {
                     const v = form.getValues()
-                    const coverUrl = v.imageUrl && v.imageUrl !== PLACEHOLDER_IMAGE_URL ? v.imageUrl : null
+                    const coverUrl = cover?.url ?? (v.imageUrl && v.imageUrl !== PLACEHOLDER_IMAGE_URL ? v.imageUrl : null)
                     // reward is a union by type; path reads keep each field typed regardless.
                     const amount = form.getValues('reward.amount')
                     const tokenAddress = form.getValues('reward.tokenAddress') || ''
