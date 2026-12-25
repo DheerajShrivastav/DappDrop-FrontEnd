@@ -464,9 +464,6 @@ const FIXTURES: Record<string, Fixture> = {
     numbers: true,
   },
   'h-review': { label: 'Host · 24 h review with a report', campaign: campaign({ participants: 38, settlement: REVIEW }), connected: true, host: true, api: { list: 'published', reports: true } },
-  'h-close': { label: 'Host · claims open, close next', campaign: campaign({ participants: 38, settlement: CLAIMS }), connected: true, host: true, api: { list: 'published' } },
-  'h-closed': { label: 'Host · closed, 30 days', campaign: campaign({ status: 'Closed', participants: 38, settlement: CLOSED }), connected: true, host: true, api: { list: 'published' } },
-  'h-swept': { label: 'Host · swept', campaign: campaign({ status: 'Closed', participants: 38, settlement: SWEPT }), connected: true, host: true, api: { list: 'published' } },
   'h-list-incomplete': {
     label: 'Host · propose: participants not all read',
     campaign: campaign({ participants: 1100, settlement: FINALIZING }),
@@ -511,6 +508,9 @@ const FIXTURES: Record<string, Fixture> = {
     api: { list: 'proposed', listExtra: { alreadyPaid: 3, outdated: true, excludedForHumanity: [] } },
   },
   'p-list-empty': { label: 'Participant · empty list published', campaign: campaign({ participants: 38, settlement: REVIEW }), connected: true, joined: true, api: { list: 'published', listExtra: EMPTY_LIST }, claim: claimPanel({ kind: 'not-on-list' }) },
+  'h-close': { label: 'Host · claims open, close next', campaign: campaign({ participants: 38, settlement: CLAIMS }), connected: true, host: true, api: { list: 'published' } },
+  'h-closed': { label: 'Host · closed, 30 days', campaign: campaign({ status: 'Closed', participants: 38, settlement: CLOSED }), connected: true, host: true, api: { list: 'published' } },
+  'h-swept': { label: 'Host · swept', campaign: campaign({ status: 'Closed', participants: 38, settlement: SWEPT }), connected: true, host: true, api: { list: 'published' } },
 }
 
 export function CampaignFixtures() {
