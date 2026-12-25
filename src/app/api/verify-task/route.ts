@@ -4,6 +4,7 @@ import {
   verifyDiscordJoin,
   verifyTelegramJoin,
 } from '@/lib/verification-service'
+import { extraPresets } from '@/lib/humanity-presets'
 import { isUserVerified } from '@/lib/humanity-service'
 import { prisma } from '@/lib/prisma'
 import { type AttestationEvidence } from '@/lib/signer'
@@ -341,6 +342,20 @@ export async function POST(request: Request) {
         }
       }
     } else if (taskType === 'HUMANITY_VERIFICATION') {
+      // The stored status covers the human check only. A task that asks for more is completed by
+      // POST /api/verify-humanity, which checks everything the task asks for and records it.
+      if (extraPresets((taskMetadata?.metadata as any)?.humanityPreset).length > 0) {
+        await logVerificationFailure(campaignId, taskIndex, taskType, 'humanity_check_required')
+        return NextResponse.json(
+          {
+            success: false,
+            verified: false,
+            needsHumanityCheck: true,
+            message: 'This task needs its own Humanity check. Open the task and run the check from there.',
+          },
+          { status: 403 },
+        )
+      }
       // In v2, verification happens via OAuth flow on the client; the callback caches the
       // result, and this checks it for the SESSION wallet.
       try {

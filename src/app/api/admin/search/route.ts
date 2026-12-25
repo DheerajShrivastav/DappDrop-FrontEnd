@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { verifyWalletSession } from '@/app/lib/dal'
 import { requireAdminRole } from '@/lib/admin-auth'
+import { countsAsHuman } from '@/lib/humanity-person'
 import { prisma } from '@/lib/prisma'
 import { isValidEthereumAddress } from '@/lib/validation-utils'
 
@@ -65,7 +66,7 @@ export async function GET(request: Request) {
     wallet: isAddress
       ? {
           address: lowerQ,
-          humanityVerified: user?.humanityVerified ?? null,
+          humanityVerified: user ? countsAsHuman(user) : null,
           moderationFlagged: user?.moderationFlagged ?? null,
           sponsoredClaimCount,
           allocationCount,
