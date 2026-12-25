@@ -45,7 +45,7 @@ async function recordFirst(page: Page) {
   await page.addInitScript(() => {
     document.addEventListener('DOMContentLoaded', () => {
       ;(window as unknown as { __first: unknown }).__first = {
-        theme: document.documentElement.dataset.theme,
+        theme: document.documentElement.dataset.ddTheme,
         bg: getComputedStyle(document.body).backgroundColor,
       }
     })
@@ -62,7 +62,7 @@ async function axe(page: Page) {
 }
 
 const first = (page: Page) => page.evaluate(() => (window as unknown as { __first: unknown }).__first)
-const theme = (page: Page) => page.evaluate(() => document.documentElement.dataset.theme)
+const theme = (page: Page) => page.evaluate(() => document.documentElement.dataset.ddTheme)
 
 test.describe('static HTML', () => {
   for (const path of SITE) {
@@ -79,7 +79,7 @@ test.describe('static HTML', () => {
     expect(head).toContain("localStorage.getItem('dd-theme')")
     expect(head).toContain("var t='obsidian'")
     expect(head).not.toContain('prefers-color-scheme')
-    expect(html).toMatch(/<html[^>]*data-theme="obsidian"/)
+    expect(html).toMatch(/<html[^>]*data-dd-theme="obsidian"/)
   })
 })
 
@@ -366,9 +366,17 @@ test.describe('motion', () => {
     const ctx = await browser.newContext({ reducedMotion: 'no-preference', viewport: { width: 1440, height: 900 } })
     const page = await ctx.newPage()
     await open(page, '/how-it-works')
-    // The footer wordmark's scroll-driven fill is a permanent (scroll-linked) animation; not counted.
+    // Scroll-driven animations are permanent (scroll-linked), not timed: the footer wordmark's fill
+    // and, since the refine pass, the section headings' scroll reveal. Only time-based animations
+    // (the document timeline) count.
     const timed = () =>
-      page.evaluate(() => document.getAnimations().filter((x) => !((x.effect as KeyframeEffect | null)?.target as Element | null)?.closest('footer')).length)
+      page.evaluate(
+        () =>
+          document
+            .getAnimations()
+            .filter((x) => x.timeline instanceof DocumentTimeline)
+            .filter((x) => !((x.effect as KeyframeEffect | null)?.target as Element | null)?.closest('footer')).length,
+      )
     await page.waitForTimeout(1300)
     expect(await timed()).toBeGreaterThan(0)
     await page.waitForTimeout(5500)

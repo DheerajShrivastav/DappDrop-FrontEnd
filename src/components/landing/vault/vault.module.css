@@ -1,4 +1,4 @@
-/* Vault stage. Theme tokens (--bg, --bg-3, --ink, --line, --accent) come from the page's [data-theme]. */
+/* Vault stage. Theme tokens (--bg, --bg-3, --ink, --line, --accent) come from the page's [data-dd-theme]. */
 .stage {
   position: fixed;
   inset: 0;
@@ -21,8 +21,8 @@
   .poster img { transform: scale(0.82); transform-origin: 50% 97%; }
 }
 .porcelain { display: none; }
-:global(html[data-theme='porcelain']) .porcelain { display: block; }
-:global(html[data-theme='porcelain']) .obsidian { display: none; }
+:global(html[data-dd-theme='porcelain']) .porcelain { display: block; }
+:global(html[data-dd-theme='porcelain']) .obsidian { display: none; }
 
 /* placeholder: the poster drawn into a 2D canvas (not an LCP candidate) until the 3D's first frame */
 .placeholder { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity 0.5s ease; }

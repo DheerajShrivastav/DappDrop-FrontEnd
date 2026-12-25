@@ -30,6 +30,9 @@ jobs:
       NEXTAUTH_URL: http://localhost:3100
       NEXTAUTH_SECRET: ci-placeholder-not-a-secret
       NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID: '00000000000000000000000000000000'
+      # On, as on the live site, so the gates see what its SDK does to a page.
+      NEXT_PUBLIC_HUMANITY_CLIENT_ID: ci-placeholder
+      NEXT_PUBLIC_HUMANITY_REDIRECT_URI: http://localhost:3100/humanity-callback
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@v4

@@ -8,7 +8,7 @@ import { display, mono } from '@/app/_fonts/landing-fonts'
 
 /**
  * 07-wow / 08-site: the Monolith marketing pages (/, /how-it-works, /security, /about, /changelog). Server components only, no wallet
- * code. `.lp-theme` scopes the Obsidian / Porcelain tokens (globals.css); <html data-theme> is set
+ * code. `.lp-theme` scopes the Obsidian / Porcelain tokens (globals.css); <html data-dd-theme> is set
  * before paint by the root layout's inline script. The app routes stay light.
  */
 export const viewport: Viewport = {

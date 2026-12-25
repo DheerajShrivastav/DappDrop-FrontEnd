@@ -12,7 +12,7 @@ import { AppFooter } from '@/components/app/app-footer'
 
 /**
  * 08-site phase 1: the app routes in Monolith. `.app-theme` scopes the Obsidian / Porcelain
- * tokens and the shadcn remap (./app.css); <html data-theme> is set before paint by the root
+ * tokens and the shadcn remap (./app.css); <html data-dd-theme> is set before paint by the root
  * layout's no-flash script, and the header's toggle is the marketing pages' one.
  *
  * Fonts: the landing's two files (Newsreader display, JetBrains Mono); body text is the system

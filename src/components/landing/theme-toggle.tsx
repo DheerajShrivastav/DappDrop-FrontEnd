@@ -7,7 +7,7 @@ import { THEME_COLOR, THEME_EVENT, THEME_STORAGE_KEY, type Theme } from './theme
 /**
  * 07-wow: the header's sun/moon toggle (≈0.6 KB). A real <button> with a stable name ("Light
  * theme") and aria-pressed (pressed = Porcelain). The icon is picked by CSS from <html
- * data-theme>, so it's right before hydration too. On click: set data-theme, remember it
+ * data-dd-theme>, so it's right before hydration too. On click: set data-dd-theme, remember it
  * (try/catch), dispatch the contract's event for the 3D scene, crossfade the page colours.
  */
 export function ThemeToggle() {
@@ -15,7 +15,7 @@ export function ThemeToggle() {
 
   useEffect(() => {
     const sync = () => {
-      const t = (document.documentElement.dataset.theme === 'porcelain' ? 'porcelain' : 'obsidian') as Theme
+      const t = (document.documentElement.dataset.ddTheme === 'porcelain' ? 'porcelain' : 'obsidian') as Theme
       setLight(t === 'porcelain')
       document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLOR[t])
     }
@@ -28,7 +28,7 @@ export function ThemeToggle() {
     const theme: Theme = light ? 'obsidian' : 'porcelain'
     const html = document.documentElement
     html.classList.add('lp-theme-swap')
-    html.dataset.theme = theme
+    html.dataset.ddTheme = theme
     try {
       localStorage.setItem(THEME_STORAGE_KEY, theme)
     } catch {
