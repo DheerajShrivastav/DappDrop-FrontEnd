@@ -20,20 +20,25 @@ type Step =
   | { kind: 'checking'; hash: string }
   | { kind: 'recording' }
 
+// Also kept in memory, for browsers that block storage.
+const sentPayments = new Map<string, string>()
+
 const readPending = (key: string): string | null => {
   try {
     const v = window.localStorage.getItem(key)
     return v && TX_HASH.test(v) ? v : null
   } catch {
-    return null
+    return sentPayments.get(key) ?? null
   }
 }
 const writePending = (key: string, hash: string | null) => {
+  if (hash) sentPayments.set(key, hash)
+  else sentPayments.delete(key)
   try {
     if (hash) window.localStorage.setItem(key, hash)
     else window.localStorage.removeItem(key)
   } catch {
-    // Storage blocked: the retry then asks for the hash instead (the paste path).
+    // Storage blocked: after a reload the retry asks for the hash instead (the paste path).
   }
 }
 
