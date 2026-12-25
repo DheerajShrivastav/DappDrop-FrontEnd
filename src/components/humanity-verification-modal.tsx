@@ -1,7 +1,7 @@
 // src/components/humanity-verification-modal.tsx
 'use client'
 
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect } from 'react'
 import {
   Dialog,
   DialogContent,
@@ -17,6 +17,7 @@ import {
   HelpCircle,
   CheckCircle2,
 } from 'lucide-react'
+import { shortAddress } from '@/components/app/format'
 import { useWallet } from '@/context/wallet-provider'
 import {
   HumanityConnect,
@@ -30,10 +31,13 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import {
+  DEFAULT_PRESET,
+  extraPresets,
   getPresetConfig,
   getScopesForPresets,
-  normalizePresets,
 } from '@/lib/humanity-presets'
+import { runHumanityCheck, signInForHumanityCheck } from '@/lib/humanity-check-client'
+import type { HumanityTaskResult } from '@/lib/humanity-reply'
 
 interface HumanityVerificationModalProps {
   isOpen: boolean
@@ -41,8 +45,11 @@ interface HumanityVerificationModalProps {
   campaignId?: string
   taskId?: string
   isVerified?: boolean
-  onVerificationComplete?: (isHuman: boolean) => void
-  /** Which Humanity preset(s) this task requires. Accepts single string or array. */
+  /** The wallet counts as human. `task` is the recorded task, or nothing when the stored check is
+   * enough and the page still has to record it ("Complete Task"). */
+  onVerificationComplete?: (task?: HumanityTaskResult | null) => void | Promise<void>
+  /** Which Humanity preset(s) this task requires. Accepts single string or array. Used for what is
+   * shown here and the Humanity sign-in's scopes; the server reads the task's settings itself. */
   preset?: string | string[]
 }
 
@@ -60,13 +67,15 @@ export function HumanityVerificationModal({
   const [isRedirecting, setIsRedirecting] = useState(false)
   const [isVerifying, setIsVerifying] = useState(false)
   const [tokenExpired, setTokenExpired] = useState(false)
-  const [verificationError, setVerificationError] = useState<string | null>(
-    // If the Humanity provider is not available (env vars missing on deployment),
-    // show an error immediately instead of letting HumanityConnect crash.
+  // Not signed in to DappDrop, or signed in with a wallet other than the connected one.
+  const [needsWalletSignIn, setNeedsWalletSignIn] = useState(false)
+  const [lastError, setVerificationError] = useState<string | null>(null)
+  // If the Humanity provider is not available (env vars missing on deployment),
+  // show an error immediately instead of letting HumanityConnect crash.
+  const verificationError =
     humanityCtx === null
       ? 'Humanity Protocol is not configured. Please ensure NEXT_PUBLIC_HUMANITY_CLIENT_ID and NEXT_PUBLIC_HUMANITY_REDIRECT_URI are set in the environment.'
-      : null,
-  )
+      : lastError
 
   // Check if the SDK already has a valid session (user already authenticated)
   // but respect the tokenExpired flag — if the token was rejected, fall back to redirect
@@ -78,9 +87,10 @@ export function HumanityVerificationModal({
       setIsRedirecting(false)
       setIsVerifying(false)
       setTokenExpired(false)
-      if (humanityCtx !== null) setVerificationError(null)
+      setNeedsWalletSignIn(false)
+      setVerificationError(null)
     }
-  }, [isOpen, humanityCtx])
+  }, [isOpen])
 
   // Safety timeout: if redirecting takes more than 5s, something went wrong
   // (e.g. SDK is in "signed in" state and won't redirect)
@@ -95,8 +105,8 @@ export function HumanityVerificationModal({
     return () => clearTimeout(timer)
   }, [isRedirecting])
 
-  // Normalize to array and resolve configs + merged scopes
-  const activePresets = normalizePresets(preset)
+  // The human check always runs, plus whatever else the task asks for.
+  const activePresets = [DEFAULT_PRESET, ...extraPresets(preset)]
   const presetConfigs = activePresets
     .map((p) => getPresetConfig(p))
     .filter(Boolean) as NonNullable<ReturnType<typeof getPresetConfig>>[]
@@ -108,14 +118,14 @@ export function HumanityVerificationModal({
     if (address) {
       sessionStorage.setItem('humanity_wallet_address', address)
     }
-    // Store presets as JSON array so the callback can verify all of them
-    sessionStorage.setItem('humanity_preset', JSON.stringify(activePresets))
     sessionStorage.setItem('humanity_return_to', window.location.pathname)
     if (campaignId && taskId) {
       sessionStorage.setItem(
         'humanity_task_context',
         JSON.stringify({ campaignId, taskId }),
       )
+    } else {
+      sessionStorage.removeItem('humanity_task_context')
     }
   }
 
@@ -130,57 +140,49 @@ export function HumanityVerificationModal({
 
   // When the SDK already has a session, we can verify server-side directly
   // without needing a redirect. This handles the "Signed in" button case.
-  const handleDirectVerification = useCallback(async () => {
+  const runCheck = async () => {
     if (!humanityCtx?.accessToken || !address) return
 
     setIsVerifying(true)
     setVerificationError(null)
-
     try {
-      // Call our server-side verification endpoint directly
-      const response = await fetch('/api/verify-humanity', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          walletAddress: address,
-          accessToken: humanityCtx.accessToken,
-          preset: activePresets,
-        }),
+      const outcome = await runHumanityCheck({
+        accessToken: humanityCtx.accessToken,
+        walletAddress: address,
+        task: campaignId && taskId ? { campaignId, taskId } : null,
       })
-      const data = await response.json()
+      setNeedsWalletSignIn(outcome.kind === 'wallet-sign-in')
 
-      if (!response.ok || !data.success) {
-        throw new Error(data.error || 'Server-side verification failed')
+      if (outcome.kind === 'verified') {
+        // Notify parent component directly — don't rely on sessionStorage + useEffect
+        // which won't re-fire because closing the modal doesn't change the effect's deps.
+        await onVerificationComplete?.(outcome.task)
+        return
       }
-
-      if (!data.isHuman) {
-        throw new Error('Humanity Protocol did not verify this wallet as human.')
-      }
-
-      // Notify parent component directly — don't rely on sessionStorage + useEffect
-      // which won't re-fire because closing the modal doesn't change the effect's deps.
-      if (onVerificationComplete) {
-        onVerificationComplete(true)
-      }
-    } catch (err: any) {
-      console.error('Direct verification error:', err)
-      const errMsg = err.message || ''
-
-      // If the token is expired/invalid, clear the SDK session and fall back to redirect
-      if (errMsg.includes('token') || errMsg.includes('expired') || errMsg.includes('invalid') || errMsg.includes('Access token')) {
+      setVerificationError(outcome.message)
+      if (outcome.kind === 'humanity-sign-in') {
+        // Clear the stale Humanity session, so the button goes back to connecting.
         setTokenExpired(true)
-        // Try to log out from the SDK to clear stale session
-        try {
-          if (humanityCtx?.logout) await humanityCtx.logout()
-        } catch { /* ignore logout errors */ }
-        setVerificationError('Session expired. Please click "Connect Humanity Account" to re-authenticate.')
-      } else {
-        setVerificationError(errMsg || 'Verification failed. Please try again.')
+        await humanityCtx.logout().catch(() => {})
       }
     } finally {
       setIsVerifying(false)
     }
-  }, [humanityCtx?.accessToken, address, activePresets, onVerificationComplete])
+  }
+
+  const signInThenCheck = async () => {
+    setIsVerifying(true)
+    const problem = await signInForHumanityCheck(address, address)
+    if (!problem) return runCheck()
+    setVerificationError(problem)
+    setIsVerifying(false)
+  }
+
+  const switchHumanityAccount = async () => {
+    setVerificationError(null)
+    setTokenExpired(true)
+    await humanityCtx?.logout().catch(() => {})
+  }
 
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
@@ -201,9 +203,11 @@ export function HumanityVerificationModal({
                     verification via Humanity Protocol.
                   </p>
                   <ul className="text-xs mt-2 space-y-1 list-disc list-inside">
-                    <li>One-time verification per wallet</li>
-                    <li>Results cached for 24 hours</li>
-                    <li>No personal data stored by DappDrop</li>
+                    <li>One person can verify one wallet</li>
+                    <li>
+                      DappDrop keeps the result and a one-way code made from
+                      your Humanity ID, not the ID itself
+                    </li>
                   </ul>
                 </TooltipContent>
               </Tooltip>
@@ -256,10 +260,21 @@ export function HumanityVerificationModal({
                 </p>
               )}
 
+              {address && (
+                <p className="text-xs text-muted-foreground text-center">
+                  You can verify one wallet. This check will be tied to {shortAddress(address)}.
+                </p>
+              )}
+
               {/* Error message */}
               {verificationError && (
-                <div className="rounded-md border border-destructive/50 bg-destructive/10 p-3">
+                <div role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 p-3">
                   <p className="text-xs text-destructive">{verificationError}</p>
+                  {isAlreadyAuthenticated && !needsWalletSignIn && !isVerifying && (
+                    <Button variant="link" size="sm" className="min-h-11 px-0 text-xs" onClick={switchHumanityAccount}>
+                      Use a different Humanity account
+                    </Button>
+                  )}
                 </div>
               )}
 
@@ -270,7 +285,7 @@ export function HumanityVerificationModal({
               )}
 
               {/* Show info when SDK is already authenticated */}
-              {isAlreadyAuthenticated && !isRedirecting && (
+              {isAlreadyAuthenticated && !isRedirecting && !verificationError && (
                 <div className="flex items-center gap-2 p-3 rounded-lg border border-blue-500/20 bg-blue-500/5">
                   <CheckCircle2 className="h-4 w-4 text-blue-500 shrink-0" />
                   <p className="text-xs text-blue-700">
@@ -299,7 +314,7 @@ export function HumanityVerificationModal({
                 <Button
                   className="flex-1 bg-purple-600 hover:bg-purple-700 text-white"
                   disabled={!isConnected || isVerifying}
-                  onClick={handleDirectVerification}
+                  onClick={needsWalletSignIn ? signInThenCheck : runCheck}
                 >
                   {isVerifying ? (
                     <>
@@ -309,7 +324,7 @@ export function HumanityVerificationModal({
                   ) : (
                     <>
                       <ShieldCheck className="h-4 w-4 mr-2" />
-                      Verify Now
+                      {needsWalletSignIn ? 'Sign in with your wallet' : 'Verify Now'}
                     </>
                   )}
                 </Button>
@@ -352,7 +367,7 @@ export function HumanityVerificationModal({
           {isVerified && onVerificationComplete && taskId && (
             <Button
               className="flex-1 bg-purple-600 hover:bg-purple-700 text-white"
-              onClick={() => onVerificationComplete(true)}
+              onClick={() => onVerificationComplete()}
             >
               Complete Task
             </Button>
