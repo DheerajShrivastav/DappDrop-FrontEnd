@@ -22,7 +22,7 @@ const RPC_URL =
   'https://ethereum-sepolia.publicnode.com'
 const ENTRYPOINT =
   process.env.NEXT_PUBLIC_CAMPAIGN_FACTORY_CONTRACT ||
-  '0xf0A2Fac02ffBA4A7762f2f0d611253B6C97bB1B3'
+  '0x478b074558db7Da51Da0E824B290DE66e242556e'
 const CHAIN_ID = Number(process.env.NEXT_PUBLIC_CHAIN_ID || '11155111')
 
 const TYPEHASH_STRING =

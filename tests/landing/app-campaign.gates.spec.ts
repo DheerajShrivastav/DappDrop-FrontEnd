@@ -3,8 +3,8 @@
  *
  * Production build (npm run build && GATES_PORT=3201 npm run test:gates):
  * - /campaign/1 on the gated deployment, read live (RPC fallback): FULL-page axe 0 in both themes
- *   at 320/375/768/1440 and no horizontal scroll, then what the chain says it must be. The v0.7.0
- *   redeploy (2026-10-27) launched with getCampaignCount() = 0, so until its first campaign
+ *   at 320/375/768/1440 and no horizontal scroll, then what the chain says it must be. The v0.7.1
+ *   deployment (2026-12-25) started with getCampaignCount() = 0, so until its first campaign
  *   exists this is the in-page not-found state; after that it's a real campaign (one h1, the
  *   ribbon, the rail). (Before the redeploy these gates read v0.6.0's #4 and #6; their
  *   state-specific checks moved to the p-claim-visitor / p-record-end-visitor fixtures below.)
@@ -95,7 +95,7 @@ test.describe('campaign page (08-site phase 2)', () => {
     await openCampaign(page, FIRST)
     await expect(page.locator('h1')).toHaveCount(1)
     if (count === 0) {
-      // v0.7.0 at launch: nothing to show, and the page says so instead of inventing a campaign.
+      // A new deployment: nothing to show, and the page says so instead of inventing a campaign.
       await expect(page.getByText('We couldn’t find campaign #1.')).toBeVisible({ timeout: 60_000 })
       await expect(page.getByText('It doesn’t exist on Sepolia testnet, or the network didn’t answer.')).toBeVisible()
       await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible()

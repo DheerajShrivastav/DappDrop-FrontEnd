@@ -2711,6 +2711,11 @@
   },
   {
     "type": "error",
+    "name": "Web3Campaigns__CampaignHasNoReward",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "Web3Campaigns__CampaignHasParticipants",
     "inputs": []
   },
@@ -2903,6 +2908,11 @@
   {
     "type": "error",
     "name": "Web3Campaigns__RateLimited",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "Web3Campaigns__RewardAlreadyFunded",
     "inputs": []
   },
   {

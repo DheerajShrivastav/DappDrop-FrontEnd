@@ -6,11 +6,11 @@ dataSources:
     name: Web3Campaigns
     network: sepolia
     source:
-      # v0.7.0 entrypoint (docs/deployments/sepolia.md), deployed 2026-10-27. Holds all funds +
+      # v0.7.1 entrypoint (docs/deployments/sepolia.md), deployed 2026-12-25. Holds all funds +
       # campaign state. The module templates follow RewardModulePinned/NFTModulePinned.
-      address: "0xC562505899faCee1F8f755F009cf6FbA3EA3E8Da"
+      address: "0x478b074558db7Da51Da0E824B290DE66e242556e"
       abi: Web3Campaigns
-      startBlock: 12006087
+      startBlock: 12411371
     mapping:
       kind: ethereum/events
       apiVersion: 0.0.7

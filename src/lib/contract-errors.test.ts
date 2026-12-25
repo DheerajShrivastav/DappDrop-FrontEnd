@@ -39,9 +39,9 @@ const abiErrorNames = new Set(
 const errorString = (s: string) => '0x08c379a0' + AbiCoder.defaultAbiCoder().encode(['string'], [s]).slice(2)
 
 test('every custom error in the vendored ABIs has its own message', () => {
-  // 78 distinct names across the three ABIs at contracts 2a2745a; a new ABI that changes this must
+  // 80 distinct names across the three ABIs at contracts v0.7.1; a new ABI that changes this must
   // come with messages for its new errors.
-  assert.equal(abiErrorNames.size, 78)
+  assert.equal(abiErrorNames.size, 80)
   const missing = [...abiErrorNames].filter((n) => !KNOWN_CONTRACT_ERRORS.includes(n))
   assert.deepEqual(missing, [])
   // and the redeploy's five new ones are there

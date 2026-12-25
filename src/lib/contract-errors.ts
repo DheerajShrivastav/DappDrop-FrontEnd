@@ -18,12 +18,9 @@ import NFTSettlementModule from './abi/NFTSettlementModule.json'
 
 /**
  * Errors the app can meet that aren't in the vendored ABIs: the FeeModule's own (only on its
- * admin calls), OpenZeppelin v5 token errors, which SafeERC20 bubbles up from a reward token, and
- * the two reward checks of the contracts after v0.7.0.
+ * admin calls), and OpenZeppelin v5 token errors, which SafeERC20 bubbles up from a reward token.
  */
 const EXTRA_ERRORS = [
-  'error Web3Campaigns__CampaignHasNoReward()',
-  'error Web3Campaigns__RewardAlreadyFunded()',
   'error FeeModule__FeeTooHigh()',
   'error FeeModule__NotAdmin()',
   'error FeeModule__ZeroAddress()',

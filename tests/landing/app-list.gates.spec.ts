@@ -98,7 +98,7 @@ test.describe('app list + dashboard (08-site phase 2, Builder B)', () => {
     expect(text).not.toMatch(/Reward TBD|600 × 400|Reward for /)
   })
 
-  // The v0.7.0 redeploy launched with no campaigns (ids restart at 1, and its entrypoint hides
+  // Every deployment starts with no campaigns (ids restart at 1, and its entrypoint hides
   // nothing in src/config/hidden-campaigns.ts): the honest empty state, never invented cards.
   test('/campaigns matches the deployment: "No live campaigns yet" while it has none, else campaign cards', async ({ page }) => {
     const count = await deployedCampaignCount()

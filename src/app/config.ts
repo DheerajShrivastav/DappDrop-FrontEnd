@@ -35,26 +35,26 @@ export type ChainAddressBook = {
 }
 
 // Versioned address book, keyed by chainId. Source of truth:
-// Dapp-Drop-Smart-Contract/docs/deployments/sepolia.md (v0.7.0, 2026-10-27; contracts dev @ 5aa3e13).
+// Dapp-Drop-Smart-Contract/docs/deployments/sepolia.md (v0.7.1, 2026-12-25; contracts tag v0.7.1-sepolia).
 //
-// The v0.7.0 redeploy (contracts PRs #23-#26) deployed EVERY contract fresh and together; never
-// pair this Web3Campaigns with an older module. The NEXT_PUBLIC_* env overrides below win over these
-// values, so an override left pointing at v0.6.0 would keep the app on the old contracts. With a
-// new deployment also update subgraph/subgraph.yaml and src/config/claims.ts (deploy facts).
+// Every deployment puts out ALL the contracts fresh and together; never pair this Web3Campaigns
+// with an older module. The NEXT_PUBLIC_* env overrides below win over these values, so an override
+// left pointing at an older deployment would keep the app on the old contracts. With a new deployment
+// also update subgraph/subgraph.yaml, src/config/claims.ts (deploy facts) and NEXT_PUBLIC_GRAPH_API_URL.
 // src/config/hidden-campaigns.ts is keyed by entrypoint, so a new entrypoint hides nothing.
 const ADDRESS_BOOK: Record<number, ChainAddressBook> = {
   // Sepolia (dev/beta)
   11155111: {
-    // v0.7.0 Web3Campaigns (contracts PRs #23-#26).
-    entrypoint: '0xC562505899faCee1F8f755F009cf6FbA3EA3E8Da',
-    // v0.7.0 OnChainRewardModule (fixed, PR #23).
-    onChainRewardModule: '0xDF0A0dd1459401EB75dBD2B64b9713B59626D19B',
-    // v0.7.0 NFTSettlementModule.
-    nftSettlementModule: '0xeb1229154D92234641000991345Ed725B112dB09',
-    // No FeeModule: the v0.7.0 deploy ran with FEE_BPS unset (free; founder decision 2026-10-27).
+    // v0.7.1 Web3Campaigns (contracts PRs #28, #29).
+    entrypoint: '0x478b074558db7Da51Da0E824B290DE66e242556e',
+    // v0.7.1 OnChainRewardModule.
+    onChainRewardModule: '0x074185C5c42456bEF86FD6204E80a39f3F2fC8Ca',
+    // v0.7.1 NFTSettlementModule.
+    nftSettlementModule: '0x309c6F03Faf25123C22dbcaf24cD59F3f75cC3d4',
+    // No FeeModule: the v0.7.1 deploy ran with FEE_BPS unset (free; founder decision 2026-10-27).
     feeModule: null,
-    // The block the v0.7.0 Web3Campaigns was deployed in (also the subgraph's startBlock).
-    deployBlock: 12006087,
+    // The block the v0.7.1 Web3Campaigns was deployed in (also the subgraph's startBlock).
+    deployBlock: 12411371,
   },
   // Future L2 (PRD §6.1 open decision) — add its entry here + env overrides; no code change.
 }

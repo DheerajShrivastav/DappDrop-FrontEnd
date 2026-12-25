@@ -1,6 +1,6 @@
 {
   "contractName": "Web3Campaigns",
-  "source": "Dapp-Drop v0.6.0, contracts fix/nft-custody-host-close @ 2a2745a (PRs #23-#26)",
+  "source": "Dapp-Drop v0.7.1, contracts tag v0.7.1-sepolia (PRs #28, #29)",
   "abi": [
     {
       "type": "constructor",
@@ -2714,6 +2714,11 @@
     },
     {
       "type": "error",
+      "name": "Web3Campaigns__CampaignHasNoReward",
+      "inputs": []
+    },
+    {
+      "type": "error",
       "name": "Web3Campaigns__CampaignHasParticipants",
       "inputs": []
     },
@@ -2906,6 +2911,11 @@
     {
       "type": "error",
       "name": "Web3Campaigns__RateLimited",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "Web3Campaigns__RewardAlreadyFunded",
       "inputs": []
     },
     {

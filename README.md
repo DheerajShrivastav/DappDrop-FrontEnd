@@ -218,7 +218,7 @@ Open [http://localhost:3000](http://localhost:3000) — you'll need a wallet con
 | **Database**                            |          |                                                                         |
 | `DATABASE_URL`                          | ✅       | PostgreSQL connection string                                            |
 | **Blockchain**                          |          |                                                                         |
-| `NEXT_PUBLIC_CAMPAIGN_FACTORY_CONTRACT` | ✅       | Deployed smart contract address (Sepolia)                               |
+| `NEXT_PUBLIC_CAMPAIGN_FACTORY_CONTRACT` | ⚙️       | Contract address override; empty uses the one in `src/app/config.ts`     |
 | `NEXT_PUBLIC_SEPOLIA_RPC_URL`           | ✅       | Sepolia RPC endpoint (Alchemy, Infura, or public)                       |
 | `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID`  | ✅       | WalletConnect Cloud project ID                                          |
 | **The Graph**                           |          |                                                                         |

@@ -29,22 +29,23 @@ export const claims = {
   // ---------------------------------------------------------------------------------------
 
   /**
-   * VERSION() of the deployed Web3Campaigns, read on-chain (0.7.0, deployed 2026-10-27).
+   * VERSION() of the deployed Web3Campaigns, read on-chain (0.7.1, deployed 2026-12-25).
    * null = not deployed/tagged yet; receipts then point at the verified source on the explorer,
    * never at undeployed code (D-X11).
    */
-  deployVersion: '0.7.0' as string | null,
-  /** Git tag in the contracts repo matching the deployed bytecode (contracts dev @ 5aa3e13). */
-  deployedTag: 'v0.7.0-sepolia' as string | null,
+  deployVersion: '0.7.1' as string | null,
+  /** Git tag in the contracts repo matching the deployed bytecode (contracts f5b40e9). */
+  deployedTag: 'v0.7.1-sepolia' as string | null,
   /**
-   * Automated tests at `deployedTag`, counted by script at that tag (S2-08): `forge test` at v0.7.0-sepolia.
+   * Automated tests at `deployedTag`, counted by script at that tag (S2-08): scripts/count-tests-at-tag.mjs at v0.7.1-sepolia.
+   * (Foundry 1.9 prints 300 for the same run: it counts all invariants of one suite as one test.)
    * null = no number is shown. Never mix a number from one ref with a link to another (F59).
    */
-  testsAtDeployed: 297 as number | null,
+  testsAtDeployed: 320 as number | null,
   /** Stateful fuzz "invariant" suites in the contracts' test/ (fact sheet §4). */
-  invariantSuites: 8,
+  invariantSuites: 9,
   /** ISO date the current contracts were deployed. null = line hidden. */
-  contractsDeployedOn: '2026-10-27' as string | null,
+  contractsDeployedOn: '2026-12-25' as string | null,
   /** ISO date of the next planned contract update, or null for "pending". */
   nextContractUpdate: null as string | null,
 
