@@ -4,6 +4,8 @@ import { ethers } from 'ethers'
 import { Prisma } from '@prisma/client'
 import config from '@/app/config'
 import { prisma } from './prisma'
+import { campaignNotRunningReason } from './attestation-rules'
+import { contractErrorName } from './contract-errors'
 import { OnChainTaskType } from './task-types'
 import { getEntrypointContract, getEntrypointReadContract } from './web3-service'
 import { classifyAttestationConflict } from './signer-conflict'
@@ -137,19 +139,21 @@ export type AttestationResult = {
   participant: string
   completed: boolean
   version: number
-  deadline: number // unix seconds
-  signature: string // returned for self-submit fallback; never logged/persisted
-  submitted: boolean
+  deadline?: number // unix seconds; set together with `signature`
+  signature?: string // returned for self-submit fallback; never logged/persisted
+  submitted: boolean // true = recorded on-chain
   txHash?: string
   submitError?: string
 }
 
 /**
- * Verify-passed → attest. Reads the current on-chain version, signs the next-version
- * attestation, records an audit row, then best-effort submits it (returning the signature
- * either way so the client can self-submit).
+ * Verify-passed → attest. A task the chain already has as done is answered as recorded, with
+ * nothing signed or sent. Otherwise the campaign must be running; then this signs the
+ * next-version attestation, records an audit row, and best-effort submits it (returning the
+ * signature either way so the client can self-submit).
  *
- * @throws SignerRejectedError for HOLD task types, SignerRateLimitedError, SignerNotConfiguredError
+ * @throws SignerRejectedError for HOLD task types and campaigns that aren't running,
+ *         SignerRateLimitedError, SignerNotConfiguredError
  */
 export async function attestTaskCompletion(params: {
   campaignId: number
@@ -170,16 +174,32 @@ export async function attestTaskCompletion(params: {
 
   const entrypoint = getEntrypointReadContract()
 
-  // 1. Fail-fast on HOLD tasks — read the AUTHORITATIVE on-chain task type (never trust a
-  //    client-supplied type). The contract self-verifies these via completeTask and rejects
-  //    the signature path (TaskNotVerifiableByHost).
-  let onChainType: number
-  try {
-    const task = await entrypoint.getCampaignTask(params.campaignId, params.taskIndex)
-    onChainType = Number(task.taskType)
-  } catch {
-    throw new SignerRejectedError('Task not found on-chain')
+  // 1. Read the campaign and this wallet's state from the chain (never from the caller), before
+  //    anything is signed or paid for.
+  let campaign: {
+    status: bigint
+    startTime: bigint
+    endTime: bigint
+    tasks: { taskType: bigint }[]
   }
+  let alreadyRecorded: boolean
+  let currentVersion: bigint
+  try {
+    ;[campaign, alreadyRecorded, currentVersion] = await Promise.all([
+      entrypoint.getCampaign(params.campaignId),
+      entrypoint.hasCompletedTask(params.campaignId, participant, params.taskIndex),
+      entrypoint.getTaskAttestationVersion(params.campaignId, participant, params.taskIndex),
+    ])
+  } catch (e) {
+    if (contractErrorName(e)) throw new SignerRejectedError('This campaign could not be found on-chain.')
+    throw e
+  }
+  const task = campaign.tasks[params.taskIndex]
+  if (!task) throw new SignerRejectedError('This task doesn’t exist in this campaign.')
+
+  // HOLD tasks: the contract self-verifies these via completeTask and rejects the signature
+  // path (TaskNotVerifiableByHost).
+  const onChainType = Number(task.taskType)
   if (
     onChainType === OnChainTaskType.ONCHAIN_HOLD_ERC20 ||
     onChainType === OnChainTaskType.ONCHAIN_HOLD_ERC721
@@ -188,6 +208,28 @@ export async function attestTaskCompletion(params: {
       'Hold tasks are self-verified via completeTask and cannot be attested by the signer',
     )
   }
+
+  if (alreadyRecorded === completed) {
+    return {
+      attested: true,
+      campaignId: params.campaignId,
+      taskIndex: params.taskIndex,
+      participant,
+      completed,
+      version: Number(currentVersion),
+      submitted: true,
+    }
+  }
+
+  const notRunning = campaignNotRunningReason(
+    {
+      status: Number(campaign.status),
+      startTime: Number(campaign.startTime),
+      endTime: Number(campaign.endTime),
+    },
+    Math.floor(Date.now() / 1000),
+  )
+  if (notRunning) throw new SignerRejectedError(notRunning)
 
   // 2. Per-wallet rate limit (BR-V5).
   // Scoped to THIS (campaign, task, wallet) — not the wallet globally, so completing one
@@ -205,12 +247,7 @@ export async function attestTaskCompletion(params: {
     throw new SignerRateLimitedError()
   }
 
-  // 3. Read the current version and target current+1 (the replay/update guard, BR-V2).
-  const currentVersion: bigint = await entrypoint.getTaskAttestationVersion(
-    params.campaignId,
-    participant,
-    params.taskIndex,
-  )
+  // 3. Target the current on-chain version + 1 (the replay/update guard, BR-V2).
   const nextVersion = currentVersion + BigInt(1)
   const deadline = Math.floor(Date.now() / 1000) + DEADLINE_SECONDS
 

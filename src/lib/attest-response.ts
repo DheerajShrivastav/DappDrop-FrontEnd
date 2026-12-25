@@ -45,14 +45,16 @@ export async function attestAndRespond(
       attested: true,
       submitted: att.submitted,
       txHash: att.txHash,
-      attestation: {
-        campaignId: att.campaignId,
-        taskIndex: att.taskIndex,
-        participant: att.participant,
-        completed: att.completed,
-        deadline: att.deadline,
-        signature: att.signature,
-      },
+      attestation: att.signature
+        ? {
+            campaignId: att.campaignId,
+            taskIndex: att.taskIndex,
+            participant: att.participant,
+            completed: att.completed,
+            deadline: att.deadline,
+            signature: att.signature,
+          }
+        : undefined,
       message: att.submitted
         ? 'Task verified and recorded on-chain.'
         : 'Task verified. Submit the attestation from your wallet to record it.',
