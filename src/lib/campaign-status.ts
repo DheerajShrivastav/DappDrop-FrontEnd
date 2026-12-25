@@ -13,12 +13,13 @@
  */
 
 import { format } from 'date-fns'
+import { CLAIM_GRACE_PERIOD_MS } from './take-back'
 import type { Campaign, CampaignSettlement, SettlementMode } from './types'
 
 // Windows/periods (mirror the contract constants; see docs/REWARD_SYSTEM.md).
 export const ROOT_DISPUTE_WINDOW_MS = 24 * 60 * 60 * 1000 // ROOT_DISPUTE_WINDOW
-export const CLAIM_GRACE_PERIOD_MS = 30 * 24 * 60 * 60 * 1000 // CLAIM_GRACE_PERIOD
 export const SETTLEMENT_FALLBACK_DELAY_MS = 14 * 24 * 60 * 60 * 1000 // SETTLEMENT_FALLBACK_DELAY
+export { CLAIM_GRACE_PERIOD_MS }
 
 export type CampaignDisplayState =
   | 'draft'
