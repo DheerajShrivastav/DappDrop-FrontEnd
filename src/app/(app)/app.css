@@ -70,8 +70,8 @@ html:has(.app-theme),
     color-scheme: dark;
 }
 
-html[data-theme="porcelain"]:has(.app-theme),
-html[data-theme="porcelain"] .app-theme {
+html[data-dd-theme="porcelain"]:has(.app-theme),
+html[data-dd-theme="porcelain"] .app-theme {
     --paper: var(--pc-paper);
     --surface: var(--pc-surface);
     --sunk: var(--pc-sunk);

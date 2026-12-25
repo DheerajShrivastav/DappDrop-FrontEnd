@@ -13,7 +13,7 @@ import { Wordmark } from '@/components/landing/wordmark'
 // scripts/check-landing-imports.mjs checks this file along with the landing code.
 //
 // Monolith in both themes: `.lp-theme` maps the Obsidian / Porcelain tokens (globals.css), and
-// <html data-theme> is set before paint by the root layout's no-flash script, so the 404 renders
+// <html data-dd-theme> is set before paint by the root layout's no-flash script, so the 404 renders
 // in the visitor's remembered theme without a toggle of its own.
 const outlinePill =
   'inline-flex h-12 items-center justify-center rounded-full border border-rule-strong px-6 text-body font-medium leading-none text-ink transition-colors [transition-duration:var(--dur-micro)] can-hover:hover:border-ink active:translate-y-px'

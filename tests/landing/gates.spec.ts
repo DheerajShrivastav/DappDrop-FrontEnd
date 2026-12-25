@@ -45,7 +45,7 @@ async function recordFirst(page: Page) {
   await page.addInitScript(() => {
     document.addEventListener('DOMContentLoaded', () => {
       ;(window as unknown as { __first: unknown }).__first = {
-        theme: document.documentElement.dataset.theme,
+        theme: document.documentElement.dataset.ddTheme,
         bg: getComputedStyle(document.body).backgroundColor,
       }
     })
@@ -62,7 +62,7 @@ async function axe(page: Page) {
 }
 
 const first = (page: Page) => page.evaluate(() => (window as unknown as { __first: unknown }).__first)
-const theme = (page: Page) => page.evaluate(() => document.documentElement.dataset.theme)
+const theme = (page: Page) => page.evaluate(() => document.documentElement.dataset.ddTheme)
 
 test.describe('static HTML', () => {
   for (const path of SITE) {
@@ -79,7 +79,7 @@ test.describe('static HTML', () => {
     expect(head).toContain("localStorage.getItem('dd-theme')")
     expect(head).toContain("var t='obsidian'")
     expect(head).not.toContain('prefers-color-scheme')
-    expect(html).toMatch(/<html[^>]*data-theme="obsidian"/)
+    expect(html).toMatch(/<html[^>]*data-dd-theme="obsidian"/)
   })
 })
 

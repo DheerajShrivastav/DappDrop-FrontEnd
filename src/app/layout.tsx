@@ -39,9 +39,9 @@ export default function RootLayout({
     children: React.ReactNode;
 }>) {
     return (
-        <html lang="en" data-theme="obsidian" suppressHydrationWarning>
+        <html lang="en" data-dd-theme="obsidian" suppressHydrationWarning>
             <head>
-                {/* 07-wow: sets <html data-theme> before first paint (no flash of the wrong theme).
+                {/* 07-wow: sets <html data-dd-theme> before first paint (no flash of the wrong theme).
                     Obsidian by default for everyone; Porcelain only when the visitor chose it.
                     The themed tokens apply inside the .lp-theme (marketing, root 404) and
                     .app-theme (app) wrappers. */}

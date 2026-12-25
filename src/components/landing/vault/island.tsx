@@ -51,7 +51,7 @@ function pickTier(renderer: string): Tier {
 }
 
 function drawPlaceholder(canvas: HTMLCanvasElement) {
-  const theme = document.documentElement.dataset.theme === 'porcelain' ? 'porcelain' : 'obsidian'
+  const theme = document.documentElement.dataset.ddTheme === 'porcelain' ? 'porcelain' : 'obsidian'
   const portrait = innerWidth / innerHeight < 1
   const img = new Image()
   img.decoding = 'async'

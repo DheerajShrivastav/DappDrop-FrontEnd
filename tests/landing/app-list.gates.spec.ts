@@ -148,12 +148,28 @@ test.describe('app list + dashboard (08-site phase 2, Builder B)', () => {
     await expect(page.getByText('Unauthorized')).toHaveCount(0)
   })
 
-  test('/humanity-callback: an honest state instead of a crash when Humanity is not configured', async ({ page }) => {
+  test('/humanity-callback opened directly: an honest state instead of a crash', async ({ page }) => {
     await openApp(page, '/humanity-callback')
     await expect(page.locator('#__next_error__')).toHaveCount(0)
     // Refine pass: the H1 names the page; it says "Verifying" only while something is verifying.
     await expect(page.locator('main h1')).toHaveText('Humanity check')
-    await expect(page.getByRole('heading', { level: 2, name: /The humanity check isn’t set up here\./ })).toBeVisible()
+    const state = process.env.NEXT_PUBLIC_HUMANITY_CLIENT_ID ? /The humanity check didn’t go through\./ : /The humanity check isn’t set up here\./
+    await expect(page.getByRole('heading', { level: 2, name: state })).toBeVisible()
+  })
+
+  // The build has to carry the Humanity settings (placeholders are enough), as the live site does:
+  // its SDK writes its own theme on <html> once the page has loaded.
+  test('the light theme stays on once an app page has loaded, and after moving to another', async ({ page }) => {
+    expect(process.env.NEXT_PUBLIC_HUMANITY_CLIENT_ID, 'build and run with the Humanity placeholders').toBeTruthy()
+    await remember(page, 'porcelain')
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await openApp(page, '/campaigns')
+    await expect(page.locator('html')).toHaveAttribute('data-theme', /light|dark/) // the SDK has written
+    const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor)
+    expect(await background()).toBe('rgb(244, 241, 234)')
+    await page.locator('a[href="/create-campaign"]:visible').first().click()
+    await page.waitForURL('**/create-campaign')
+    expect(await background()).toBe('rgb(244, 241, 234)')
   })
 
   test('the list fixture route is unreachable in a production build', async ({ request }) => {

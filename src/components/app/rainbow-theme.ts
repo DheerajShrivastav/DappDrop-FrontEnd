@@ -5,7 +5,7 @@ import type { Theme } from '@/components/landing/theme'
  * The RainbowKit modal in Monolith (app-design §1.4): built from RainbowKit's own dark / light
  * themes (for their translucent overlays), with every surface, text and border colour pointing at
  * the app's CSS tokens. RainbowKit writes these into CSS custom properties on [data-rk], so
- * `var(--surface)` resolves against <html data-theme> like the rest of the app. Gold accent (the
+ * `var(--surface)` resolves against <html data-dd-theme> like the rest of the app. Gold accent (the
  * action colour) with the --on-signal label, a 10 px radius, the system font stack, no blur.
  *
  * The connect / account pills in the header are our own (ConnectButton.Custom); this styles only

@@ -94,7 +94,7 @@ const mark = (n) => { try { performance.mark(`vault:${n}`) } catch {} }
 export async function mount({ stage: stageEl, canvasHost, tier = 'high', still = null, watchdog = true, grain = true, onFail, onFirstFrame }) {
   const Q = { ...(QUALITY[tier] || QUALITY.high) }
   if (!grain) Q.post = { ...Q.post, grain: 0 }
-  let themeKey = themeName(document.documentElement.dataset.theme)
+  let themeKey = themeName(document.documentElement.dataset.ddTheme)
   let TH = THEMES[themeKey]
   const C = {} // linear colours of the current theme, read every frame
   mark('mount-start')
@@ -586,7 +586,7 @@ export async function mount({ stage: stageEl, canvasHost, tier = 'high', still =
 
   // live re-colour from the page's theme toggle
   const onTheme = (e) => {
-    const next = themeName(e?.detail?.theme ?? document.documentElement.dataset.theme)
+    const next = themeName(e?.detail?.theme ?? document.documentElement.dataset.ddTheme)
     if (next !== themeKey) { applyTheme(next); stage.requestRender() }
   }
   window.addEventListener('dappdrop:themechange', onTheme)

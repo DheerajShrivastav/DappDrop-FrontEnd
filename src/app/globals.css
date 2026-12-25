@@ -528,10 +528,10 @@
    07-wow: the Monolith themes (founder decision 2026-10-13). Source of truth:
    landing-studio/07-wow/prototypes/src/page.css. Obsidian (dark + gold) is the default for
    everyone, whatever the OS preference; Porcelain (light) sits behind the header toggle.
-   - <html data-theme> is set before paint by THEME_SCRIPT (src/components/landing/theme.ts).
+   - <html data-dd-theme> is set before paint by THEME_SCRIPT (src/components/landing/theme.ts).
    - Scope: only inside .lp-theme (the (landing) layout: /, /how-it-works, /security, /about,
      /changelog). The app routes keep the light tokens above, even though <html> carries
-     data-theme everywhere.
+     data-dd-theme everywhere.
    - The tokens are declared as --ob-* / --pc-* hex values so scripts/contrast-check.mjs can read
      them; the legacy names (--paper, --ink…) are remapped below, so every landing component
      re-skins without per-component colour classes.
@@ -588,7 +588,7 @@
     --signal-on-ink: var(--ob-band-signal);
     color-scheme: dark;
 }
-html[data-theme="porcelain"] .lp-theme {
+html[data-dd-theme="porcelain"] .lp-theme {
     --paper: var(--pc-paper);
     --surface: var(--pc-surface);
     --sunk: var(--pc-sunk);
@@ -617,7 +617,7 @@ html:has(.lp-theme) {
     --line: rgba(243, 241, 236, 0.16);
     --accent: var(--ob-signal);
 }
-html[data-theme="porcelain"]:has(.lp-theme) {
+html[data-dd-theme="porcelain"]:has(.lp-theme) {
     --bg: var(--pc-paper);
     --bg-3: var(--pc-sunk);
     --ink: var(--pc-ink);
@@ -632,8 +632,8 @@ html:has(.lp-theme) body {
     background: var(--ob-paper);
     color-scheme: dark;
 }
-html[data-theme="porcelain"]:has(.lp-theme),
-html[data-theme="porcelain"]:has(.lp-theme) body {
+html[data-dd-theme="porcelain"]:has(.lp-theme),
+html[data-dd-theme="porcelain"]:has(.lp-theme) body {
     background: var(--pc-paper);
     color-scheme: light;
 }
@@ -687,10 +687,10 @@ html.lenis,
 }
 /* The theme toggle shows the theme you'd switch to: a sun in Obsidian, a moon in Porcelain. */
 .lp-tt .lp-tt-moon,
-html[data-theme="porcelain"] .lp-tt .lp-tt-sun {
+html[data-dd-theme="porcelain"] .lp-tt .lp-tt-sun {
     display: none;
 }
-html[data-theme="porcelain"] .lp-tt .lp-tt-moon {
+html[data-dd-theme="porcelain"] .lp-tt .lp-tt-moon {
     display: block;
 }
 
@@ -717,7 +717,7 @@ html[data-theme="porcelain"] .lp-tt .lp-tt-moon {
     min-height: calc(100svh - 4rem);
     padding-block: 2.5rem 6rem;
 }
-html[data-theme="porcelain"] .mh-display {
+html[data-dd-theme="porcelain"] .mh-display {
     font-weight: 340;
 }
 .mh-h1 {
@@ -966,7 +966,7 @@ html.vault-live:not(.vault-fallback) .mh-pause {
     --ft-r: 4.34;
     font-weight: 300;
 }
-html[data-theme="porcelain"] .lp-theme .ft-mark {
+html[data-dd-theme="porcelain"] .lp-theme .ft-mark {
     --ft-empty: #E2D9C7;
     --ft-meniscus: rgba(255, 226, 168, 0.95);
     --ft-light: rgba(255, 238, 200, 0.55);
@@ -1054,7 +1054,7 @@ html[data-theme="porcelain"] .lp-theme .ft-mark {
     --band-text-2: var(--ob-ink-2);
     --band-signal: var(--ob-signal);
 }
-html[data-theme="porcelain"] .lp-theme main > section.lp-ink:last-of-type {
+html[data-dd-theme="porcelain"] .lp-theme main > section.lp-ink:last-of-type {
     --band: var(--pc-paper);
     --band-text: var(--pc-ink);
     --band-text-2: var(--pc-ink-2);
@@ -1165,10 +1165,10 @@ html[data-theme="porcelain"] .lp-theme main > section.lp-ink:last-of-type {
     object-position: 72% 50%;
 }
 .lp-stage-poster--porcelain,
-html[data-theme="porcelain"] .lp-stage-poster--obsidian {
+html[data-dd-theme="porcelain"] .lp-stage-poster--obsidian {
     display: none;
 }
-html[data-theme="porcelain"] .lp-stage-poster--porcelain {
+html[data-dd-theme="porcelain"] .lp-stage-poster--porcelain {
     display: block;
 }
 .lp-stage-copy {

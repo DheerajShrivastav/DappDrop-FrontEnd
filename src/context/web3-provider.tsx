@@ -81,7 +81,7 @@ function getQueryClient() {
 }
 
 export function Web3Provider({ children }: { children: ReactNode }) {
-  // 08-site: the RainbowKit modals follow <html data-theme> (Obsidian / Porcelain).
+  // 08-site: the RainbowKit modals follow <html data-dd-theme> (Obsidian / Porcelain).
   const theme = useTheme()
   const rkTheme = useMemo(() => rainbowTheme(theme), [theme])
   return (
