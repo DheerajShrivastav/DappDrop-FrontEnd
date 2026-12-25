@@ -3,14 +3,14 @@ import 'server-only'
 import { StandardMerkleTree } from '@openzeppelin/merkle-tree'
 import { ethers } from 'ethers'
 import { prisma } from './prisma'
-import { filterQualifyingParticipants } from './reward-qualification'
 import {
   getCampaignByIdWithMetadata,
-  getCampaignParticipants,
   getERC20SettlementOnChain,
   getERC20TokenInfo,
+  readERC20Claimed,
 } from './web3-service'
-import { isHumanityVerifiedDurable } from './humanity-service'
+import { AllocationError, collectQualifyingWallets } from './reward-list-data'
+import { ERC20_LEAF, emptyERC20List, splitByClaimed, splitEvenly } from './reward-list-rules'
 import { notifyAllocationsPublished, notifyAllocationProposalReady } from './notifications'
 import { getCampaignHostOnChain } from './require-host'
 import { ROOT_DISPUTE_WINDOW_MS } from './campaign-lifecycle'
@@ -24,14 +24,14 @@ import { ROOT_DISPUTE_WINDOW_MS } from './campaign-lifecycle'
  * reviews the proposal and signs `setERC20MerkleRoot` from their own wallet.
  *
  * CP2 ships exactly ONE allocation policy (PRD Q3 default): EQUAL_SPLIT — the campaign's
- * escrowed ERC20 balance split evenly among wallets that completed every task in the
- * campaign, minus any wallet excluded by humanity gating if the host enabled it.
+ * ERC20 balance still in escrow split evenly among wallets that completed every required task
+ * and haven't claimed yet, minus any wallet excluded by humanity gating if the host enabled it.
  */
 
 const ZERO_ROOT =
   '0x0000000000000000000000000000000000000000000000000000000000000000'
 
-export class AllocationError extends Error {}
+export { AllocationError }
 
 export type ProposedAllocation = {
   campaignId: number
@@ -42,6 +42,8 @@ export type ProposedAllocation = {
   policy: string
   entries: { wallet: string; amount: string; tasksCompleted: number }[]
   excludedForHumanity: string[]
+  /** Qualifying wallets that claimed from an earlier list. They keep that and aren't on this one. */
+  alreadyPaid: number
   reconciliation: { escrowed: string; allocated: string; withinBudget: boolean }
 }
 
@@ -49,8 +51,14 @@ export type ProposedAllocation = {
  * Gather qualifying completions, apply the policy (+ humanity filtering), reconcile against
  * escrow, build the OZ Merkle tree, and persist it as a new PROPOSED version. Hard-fails
  * (throws AllocationError) rather than ever producing a tree that over-allocates escrow.
+ *
+ * When nobody qualifies it throws, saying why; the host can then ask again with `confirmEmpty` for
+ * a list nobody is on, which lets the campaign be closed and the reward taken back.
  */
-export async function proposeAllocation(campaignId: number): Promise<ProposedAllocation> {
+export async function proposeAllocation(
+  campaignId: number,
+  { confirmEmpty = false }: { confirmEmpty?: boolean } = {},
+): Promise<ProposedAllocation> {
   const campaign = await getCampaignByIdWithMetadata(String(campaignId))
   if (!campaign) throw new AllocationError('Campaign not found')
   if (campaign.status !== 'Ended') {
@@ -76,8 +84,8 @@ export async function proposeAllocation(campaignId: number): Promise<ProposedAll
     )
   }
 
-  const settlement = await getERC20SettlementOnChain(String(campaignId))
-  if (settlement.token === ethers.ZeroAddress) {
+  const { token } = await getERC20SettlementOnChain(String(campaignId))
+  if (token === ethers.ZeroAddress) {
     throw new AllocationError('This campaign has no ERC20 reward configured.')
   }
 
@@ -86,78 +94,45 @@ export async function proposeAllocation(campaignId: number): Promise<ProposedAll
     throw new AllocationError('This campaign has no tasks to qualify against.')
   }
 
-  const participants = await getCampaignParticipants(campaign)
-  // Every REQUIRED task (optional ones don't count) — see reward-qualification.ts.
-  let qualifying = await filterQualifyingParticipants(campaignId, participants)
+  const { qualifying, excludedForHumanity } = await collectQualifyingWallets(campaignId, {
+    humanityGated,
+    confirmEmpty,
+  })
 
-  // PRIMARY humanity-gating enforcement (docs/HUMANITY_GATING.md point 1): for a gated
-  // campaign, exclude every wallet not durably Humanity-verified from the leaf set. A wallet
-  // with no leaf is mathematically unable to claim — no gas, no signature, no new trust; the
-  // on-chain root commitment does all the work. This is the strongest enforcement point, which
-  // is exactly why it must use the DURABLE status read (isHumanityVerifiedDurable), NOT the
-  // TTL-bounded courtesy read (isUserVerified) the relayer uses: excluding a wallet here is
-  // permanent for this allocation, so a merely-aged cache must never masquerade as "unverified"
-  // and strip a genuinely-verified human of rewards they earned. Revoked wallets (their
-  // humanityVerified flipped false) are naturally excluded from this and every future build.
-  const excludedForHumanity: string[] = []
-  if (humanityGated) {
-    const checked = await Promise.all(
-      qualifying.map(async (p) => ({
-        p,
-        verified: await isHumanityVerifiedDurable(p.address),
-      })),
-    )
-    qualifying = checked
-      .filter((c) => {
-        if (!c.verified) excludedForHumanity.push(c.p.address)
-        return c.verified
-      })
-      .map((c) => c.p)
+  // The contract lets a wallet claim once per campaign, whichever list is live, so a wallet that
+  // has claimed keeps what it got and must not take a share of what is left.
+  const { toPay, paid } = splitByClaimed(
+    qualifying,
+    await readERC20Claimed(String(campaignId), qualifying.map((p) => p.address)),
+  )
+  if (qualifying.length > 0 && toPay.length === 0) {
+    throw new AllocationError('Every wallet that qualifies has already claimed, so there’s nobody left to pay.')
   }
 
-  if (qualifying.length === 0) {
-    throw new AllocationError(
-      'No qualifying wallets to allocate to' +
-        (humanityGated
-          ? ' (none completed every task and are Humanity-verified).'
-          : ' (none completed every task).'),
-    )
-  }
-
-  // Budget ceiling: escrowed minus whatever has already been distributed against a prior
-  // root (0 on a first proposal). Floor division so the computed total can NEVER exceed the
-  // ceiling — any remainder wei stays in escrow (under-allocation is safe; over-allocation
-  // is what must never happen, BR-M1).
+  // Budget ceiling: escrowed minus whatever has already been distributed. Read AFTER who has
+  // claimed: a claim landing in between then lowers the budget, never raises it. Rounding down
+  // means the total can NEVER exceed the ceiling (BR-M1).
+  const settlement = await getERC20SettlementOnChain(String(campaignId))
   const budget = settlement.escrowed - settlement.distributed
-  const perWallet = budget / BigInt(qualifying.length)
-  if (perWallet <= BigInt(0)) {
+  const { perWallet, total: totalAllocated } = splitEvenly(budget, toPay.length)
+  if (toPay.length > 0 && perWallet === BigInt(0)) {
     // Two very different situations reached the same message. Fully-distributed escrow is the
     // normal end state of a successful campaign, not a sizing problem, and saying "too small to
     // split" about it sends the host looking for a funding bug that isn't there.
     throw new AllocationError(
       budget <= BigInt(0)
-        ? 'Every escrowed token has already been allocated and claimed — there is nothing left to allocate.'
-        : 'The escrowed amount is too small to split among the qualifying wallets.',
+        ? 'The whole reward has already been claimed, so there’s nothing left to share.'
+        : 'The amount left is too small to split among the wallets that qualify.',
     )
   }
 
-  const entries = qualifying.map((p) => ({
+  const entries = toPay.map((p) => ({
     wallet: p.address.toLowerCase(),
     amount: perWallet.toString(),
     tasksCompleted: p.tasksCompleted,
   }))
-  const totalAllocated = perWallet * BigInt(qualifying.length)
-  if (totalAllocated > budget) {
-    // Should be unreachable given floor division — hard-fail per BR-M1 rather than trust it.
-    throw new AllocationError(
-      'Internal reconciliation error: computed allocation exceeds escrow.',
-    )
-  }
-
-  const tree = StandardMerkleTree.of(
-    entries.map((e) => [e.wallet, e.amount]),
-    ['address', 'uint256'],
-  )
+  const tree =
+    entries.length === 0 ? emptyERC20List() : StandardMerkleTree.of(entries.map((e) => [e.wallet, e.amount]), ERC20_LEAF)
   const treeJson = tree.dump()
 
   // Determine the next version and supersede any prior UNPUBLISHED proposal — a published
@@ -227,6 +202,7 @@ export async function proposeAllocation(campaignId: number): Promise<ProposedAll
     policy,
     entries,
     excludedForHumanity,
+    alreadyPaid: paid.length,
     reconciliation: {
       escrowed: budget.toString(),
       allocated: totalAllocated.toString(),
@@ -245,6 +221,32 @@ export async function getLatestAllocation(campaignId: number) {
 }
 
 /**
+ * What the host needs to know about a list next to earlier ones, read from the chain:
+ * `alreadyPaid` wallets claimed from an earlier list and aren't on this one; `outdated` means
+ * claims since it was proposed have used up part of what it promises, so it must be built again.
+ */
+export async function getAllocationClaimState(
+  tree: NonNullable<Awaited<ReturnType<typeof getLatestAllocation>>>,
+): Promise<{ alreadyPaid: number; outdated: boolean }> {
+  const earlier = await prisma.allocationEntry.findMany({
+    where: { campaignId: tree.campaignId, merkleTreeId: { not: tree.id } },
+    select: { wallet: true },
+    distinct: ['wallet'],
+  })
+  const onList = new Set(tree.entries.map((e) => e.wallet))
+  const others = earlier.map((e) => e.wallet).filter((w) => !onList.has(w))
+  const [claimed, settlement] = await Promise.all([
+    readERC20Claimed(String(tree.campaignId), others),
+    getERC20SettlementOnChain(String(tree.campaignId)),
+  ])
+  return {
+    alreadyPaid: claimed.filter(Boolean).length,
+    outdated:
+      tree.status === 'PROPOSED' && settlement.escrowed - settlement.distributed < BigInt(tree.totalAmount),
+  }
+}
+
+/**
  * P4 — the tree matching the CURRENTLY PUBLISHED on-chain root, or null if nothing is live yet.
  * Same resolve-against-live-root pattern as getAllocationProof: "published" is determined from
  * the chain, never from the DB status alone, so a stale/superseded DB row is never mistaken for
@@ -256,6 +258,7 @@ export async function getPublishedAllocation(campaignId: number) {
   if (!settlement.merkleRoot || settlement.merkleRoot === ZERO_ROOT) return null
   return prisma.merkleTree.findFirst({
     where: { campaignId, root: settlement.merkleRoot },
+    orderBy: { version: 'desc' },
     include: { entries: true },
   })
 }
@@ -372,6 +375,7 @@ export async function getAllocationProof(
   if (settlement.merkleRoot && settlement.merkleRoot !== ZERO_ROOT) {
     treeRow = await prisma.merkleTree.findFirst({
       where: { campaignId, root: settlement.merkleRoot },
+      orderBy: { version: 'desc' },
     })
   }
   if (!treeRow) {
@@ -388,12 +392,20 @@ export async function getAllocationProof(
     where: { merkleTreeId_wallet: { merkleTreeId: treeRow.id, wallet: lower } },
   })
   if (!entry) {
+    // A wallet that claimed from an earlier list isn't on a corrected one, and has its reward.
+    // The amount is for display: '0' when that list isn't one of ours.
+    const earlier = settlement.hasClaimed
+      ? await prisma.allocationEntry.findFirst({
+          where: { campaignId, wallet: lower, merkleTree: { publishedAt: { not: null } } },
+          orderBy: { merkleTree: { version: 'desc' } },
+        })
+      : null
     return {
       wallet: lower,
-      amount: '0',
+      amount: earlier?.amount ?? '0',
       proof: [],
       claimableAt: null,
-      status: 'not_allocated',
+      status: settlement.hasClaimed ? 'claimed' : 'not_allocated',
       token: treeRow.token,
       decimals: tokenInfo?.decimals ?? null,
       symbol: tokenInfo?.symbol ?? null,

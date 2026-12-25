@@ -3,6 +3,9 @@ import { verifyWalletSession } from '@/app/lib/dal'
 import { requireCampaignHost } from '@/lib/require-host'
 import { proposeAllocation, AllocationError } from '@/lib/allocation'
 
+/** Seconds. Reading and confirming every participant takes a while on a large campaign. */
+export const maxDuration = 60
+
 /**
  * POST /api/campaigns/:campaignId/allocations/propose (BR-M1/M3, host-review trigger).
  * Host-only: runs the allocation pipeline for an Ended campaign and persists a new PROPOSED
@@ -31,12 +34,15 @@ export async function POST(
     return NextResponse.json({ error: e.message }, { status: 403 })
   }
 
+  // The host's separate "nobody will be paid" confirmation, after a first answer that nobody qualified.
+  const body = await request.json().catch(() => null)
+
   try {
-    const result = await proposeAllocation(campaignId)
+    const result = await proposeAllocation(campaignId, { confirmEmpty: body?.confirmEmpty === true })
     return NextResponse.json({ success: true, allocation: result })
   } catch (e: any) {
     if (e instanceof AllocationError) {
-      return NextResponse.json({ error: e.message }, { status: 422 })
+      return NextResponse.json({ error: e.message, ...e.details }, { status: 422 })
     }
     console.error('[allocations/propose] error:', e)
     return NextResponse.json({ error: 'Failed to propose allocation' }, { status: 500 })

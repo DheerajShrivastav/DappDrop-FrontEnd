@@ -13,14 +13,19 @@ import { getCampaignStatus } from '@/lib/campaign-status'
 import type { SponsoredClaimState } from '@/hooks/use-sponsored-claim'
 import { ClaimActions } from '@/components/app/claim-actions'
 import { ExampleChip } from '@/components/app/chip'
+import type { HeldNFT, TakeBackFacts } from '@/lib/take-back'
+import type { TakeBackLoad } from '../../campaign/[id]/_components/take-back'
 import { CampaignView } from '../../campaign/[id]/_components/campaign-view'
 import { RewardPanel, reviewReason, type RewardViewState } from '../../campaign/[id]/_components/reward-panel'
 import { deadlineLine } from '../../campaign/[id]/_components/claim-section'
 import { PaymentTaskDialog } from '../../campaign/[id]/_components/payment-task-dialog'
+import { RecordTaskDialog } from '../../campaign/[id]/_components/record-task'
 import { TaskVerificationForm } from '@/components/task-verification-form'
 import { CampaignAnalytics } from '@/components/campaign-analytics'
+import { notRecordedMessage } from '@/lib/attestation-rules'
 import { DEPLOYMENT_CHAIN } from '@/lib/deployment-chain'
 import { paymentRequestFromTask } from '@/lib/payment-request'
+import { incompleteParticipantsMessage, nobodyQualifiedMessage } from '@/lib/reward-list-rules'
 
 const H = 60 * 60 * 1000
 const D = 24 * H
@@ -96,7 +101,7 @@ function campaign(over: Partial<Campaign> & { settlement?: Campaign['settlement'
   }
 }
 
-const merkle = (extra: Partial<NonNullable<Campaign['settlement']>> = {}): Campaign['settlement'] => ({ mode: 'MERKLE_ERC20', maxParticipants: 500, ...extra })
+const merkle = (extra: Partial<NonNullable<Campaign['settlement']>> = {}): Campaign['settlement'] => ({ mode: 'MERKLE_ERC20', maxParticipants: 500, erc20EscrowedNet: `2500${WEI}`, ...extra })
 const OPEN = { status: 'Open' as const, startDate: at(-2 * D), endDate: at(3 * D) }
 const FINALIZING = merkle({ erc20MerkleRoot: ZERO })
 const REVIEW = merkle({ erc20MerkleRoot: ROOT, erc20RootPublishedAt: at(-18 * H) })
@@ -112,6 +117,10 @@ const done = (ids: string[], extra: Partial<Record<string, Partial<UserTask>>> =
 // ---------------------------------------------------------------------------------------------
 type Api = {
   list?: 'proposed' | 'published'
+  /** Laid over the example list: an empty one, wallets already paid, or outdated. */
+  listExtra?: Record<string, unknown>
+  /** What [Propose the list] answers (as the propose route's 422). An empty list is then accepted. */
+  proposeProblem?: { error: string; code: string; reason?: string; unverified?: string[] }
   reports?: boolean
   nft?: boolean
   /** #44: the accounts linked to the (pretend) signed-in wallet, by username; null = not linked. */
@@ -139,8 +148,10 @@ function allocation(status: 'PROPOSED' | 'PUBLISHED') {
     publishedAt: status === 'PUBLISHED' ? at(-18 * H).toISOString() : null,
     excludedForHumanity: [wallet(42)],
     entries,
+    ...API.listExtra,
   }
 }
+const EMPTY_LIST = { entries: [], totalAmount: '0', excludedForHumanity: [] }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
 function answer(path: string, init?: RequestInit): Response | null {
@@ -162,8 +173,13 @@ function answer(path: string, init?: RequestInit): Response | null {
   if (path === '/api/tasks/post-code') return API.postCode === false ? json({ error: 'Sign in first' }, 401) : json({ code: 'DD-EXAMPL' })
   if (!path.startsWith(`/api/campaigns/${ID}/`)) return null
   const rest = path.slice(`/api/campaigns/${ID}/`.length)
+  if (rest === 'allocations/propose' && API.proposeProblem) {
+    if (!JSON.parse(String(init?.body ?? '{}')).confirmEmpty) return json(API.proposeProblem, 422)
+    API = { ...API, list: 'proposed', listExtra: { ...EMPTY_LIST, version: 1, excludedForHumanity: API.proposeProblem.unverified ?? [] } }
+    return json({ success: true, allocation: allocation('PROPOSED') })
+  }
   if (rest.startsWith('allocations/latest'))
-    return API.list && !API.nft ? json({ allocation: allocation(API.list === 'published' ? 'PUBLISHED' : 'PROPOSED'), livePublishedVersion: API.list === 'published' ? 1 : null }) : json({ allocation: null })
+    return API.list && !API.nft ? json({ allocation: allocation(API.list === 'published' ? 'PUBLISHED' : 'PROPOSED'), livePublishedVersion: API.list === 'published' || API.listExtra?.alreadyPaid ? 1 : null }) : json({ allocation: null })
   if (rest.startsWith('nft-allocations/latest')) return json({ allocation: null })
   if (rest.startsWith('reports'))
     return json({
@@ -215,18 +231,32 @@ type Fixture = {
   joined?: boolean
   userTasks?: UserTask[]
   taskErrors?: Record<string, string>
+  taskNotes?: Record<string, string>
+  /** Open the "Record this task from your wallet?" question with this message. */
+  recordQuestion?: string
   api?: Api
   claim?: (c: Campaign) => ReactNode
   /** Open the payment dialog for the campaign's ONCHAIN_TX task (its [Pay] button reopens it). */
   payDialog?: boolean
   /** Open the task dialog (TaskVerificationForm) for this task id; [Start] reopens it. */
   verifyTask?: string
+  /** Host: what the contract still holds (otherwise the page would ask the real chain). */
+  takeBack?: TakeBackLoad
   /** Host: render "More numbers" (the analytics table with participants' X handles), opened. */
   numbers?: boolean
 }
 
+// Nothing locked, and what the contract still holds after a close or a cancel.
+const NO_REWARD: Campaign['settlement'] = { mode: 'UNSET', maxParticipants: 500, erc20EscrowedNet: '0' }
+const CLOSED_31 = merkle({ erc20MerkleRoot: ROOT, erc20RootPublishedAt: at(-34 * D), closedAt: at(-31 * D) })
+const NFT_REWARD: Campaign['reward'] = { type: 'ERC721', tokenAddress: '0x' + '2'.repeat(40), name: 'Example badge' }
+const NFT_LOCK: NonNullable<Campaign['settlement']> = { mode: 'NFT', erc20EscrowedNet: '0', nftModule: '0x' + '5'.repeat(40), nftMerkleRoot: null }
+const heldNFTs = (n: number): HeldNFT[] => Array.from({ length: n }, (_, i) => ({ standard: 'ERC721', token: NFT_REWARD.tokenAddress, tokenId: String(i + 12), amount: '1' }))
+const held = (over: Partial<TakeBackFacts>): TakeBackFacts => ({ status: 'Closed', closedAt: Math.floor((now - 31 * D) / 1000), chainTime: Math.floor(now / 1000), readAt: now, tokens: null, nfts: null, ...over })
+const TOKENS_LEFT: TakeBackFacts['tokens'] = { left: BigInt(`1250${WEI}`), decimals: 18, symbol: 'EXAMPLE' }
+
 const AMOUNT = { value: '250', unit: 'EXAMPLE' }
-function claimPanel(view: RewardViewState, sponsored?: SponsoredClaimState, opts: { walletError?: string; nft?: boolean; rankLine?: string } = {}) {
+function claimPanel(view: RewardViewState, sponsored?: SponsoredClaimState, opts: { walletError?: string; nft?: boolean; rankLine?: string; gasFree?: boolean } = {}) {
   return function ClaimFixture(c: Campaign) {
     const status = getCampaignStatus(c)
     const label = opts.nft ? 'ERC721 #12' : '250 EXAMPLE'
@@ -235,6 +265,7 @@ function claimPanel(view: RewardViewState, sponsored?: SponsoredClaimState, opts
         <ClaimActions
           amountLabel={label}
           sponsored={sponsored}
+          sponsoredEnabled={opts.gasFree ?? true}
           onSponsoredClaim={() => {}}
           onRetrySponsored={() => {}}
           onWalletClaim={() => {}}
@@ -267,6 +298,23 @@ const FIXTURES: Record<string, Fixture> = {
     joined: true,
     userTasks: done(['t1', 't3'], { t2: { isCompleting: true } }),
     taskErrors: { t4: 'this wallet isn’t verified as human yet.' },
+  },
+  'p-recording': {
+    label: 'Participant · open · task checked, still being recorded',
+    campaign: campaign({ ...OPEN, settlement: merkle() }),
+    connected: true,
+    joined: true,
+    userTasks: done(['t1']),
+    taskNotes: { t3: notRecordedMessage(null) },
+  },
+  'p-record-from-wallet': {
+    label: 'Participant · open · DappDrop can’t pay to record a task',
+    campaign: campaign({ ...OPEN, settlement: merkle() }),
+    connected: true,
+    joined: true,
+    userTasks: done(['t1']),
+    taskNotes: { t3: 'This task isn’t recorded yet.' },
+    recordQuestion: notRecordedMessage('limit-total'),
   },
   'p-pay': {
     label: 'Participant · open · payment task dialog',
@@ -372,6 +420,15 @@ const FIXTURES: Record<string, Fixture> = {
     api: { list: 'published' },
     claim: claimPanel({ kind: 'claimable', amount: AMOUNT }, { phase: 'idle' }),
   },
+  'p-claimable-wallet': {
+    label: 'Participant · claimable, gas-free off (the default)',
+    campaign: campaign({ settlement: CLAIMS }),
+    connected: true,
+    joined: true,
+    userTasks: done(['t1', 't2', 't3']),
+    api: { list: 'published' },
+    claim: claimPanel({ kind: 'claimable', amount: AMOUNT }, undefined, { gasFree: false }),
+  },
   'p-claim-processing': {
     label: 'Participant · gas-free claim in progress',
     campaign: campaign({ settlement: CLAIMS }),
@@ -452,15 +509,115 @@ const FIXTURES: Record<string, Fixture> = {
     numbers: true,
   },
   'h-review': { label: 'Host · 24 h review with a report', campaign: campaign({ participants: 38, settlement: REVIEW }), connected: true, host: true, api: { list: 'published', reports: true } },
+  'h-list-incomplete': {
+    label: 'Host · propose: participants not all read',
+    campaign: campaign({ participants: 1100, settlement: FINALIZING }),
+    connected: true,
+    host: true,
+    api: { proposeProblem: { error: incompleteParticipantsMessage(1000, 1100), code: 'INCOMPLETE' } },
+  },
+  'h-list-nobody': {
+    label: 'Host · propose: nobody finished',
+    campaign: campaign({ participants: 38, settlement: FINALIZING }),
+    connected: true,
+    host: true,
+    api: { proposeProblem: { error: nobodyQualifiedMessage('nobody_finished', 38, 0), code: 'NOBODY_QUALIFIED', reason: 'nobody_finished' } },
+  },
+  'h-list-unverified': {
+    label: 'Host · propose: finished, not verified as human',
+    campaign: campaign({ participants: 38, settlement: FINALIZING }),
+    connected: true,
+    host: true,
+    api: {
+      proposeProblem: {
+        error: nobodyQualifiedMessage('nobody_verified', 38, 3),
+        code: 'NOBODY_QUALIFIED',
+        reason: 'nobody_verified',
+        unverified: [wallet(42), wallet(43), wallet(44)],
+      },
+    },
+  },
+  'h-list-empty': { label: 'Host · empty list published', campaign: campaign({ participants: 38, settlement: REVIEW }), connected: true, host: true, api: { list: 'published', listExtra: EMPTY_LIST } },
+  'h-list-corrected': {
+    label: 'Host · corrected list, some already paid',
+    campaign: campaign({ participants: 38, settlement: CLAIMS }),
+    connected: true,
+    host: true,
+    api: { list: 'proposed', listExtra: { alreadyPaid: 3, excludedForHumanity: [] } },
+  },
+  'h-list-outdated': {
+    label: 'Host · corrected list, outdated by a claim',
+    campaign: campaign({ participants: 38, settlement: CLAIMS }),
+    connected: true,
+    host: true,
+    api: { list: 'proposed', listExtra: { alreadyPaid: 3, outdated: true, excludedForHumanity: [] } },
+  },
+  'p-list-empty': { label: 'Participant · empty list published', campaign: campaign({ participants: 38, settlement: REVIEW }), connected: true, joined: true, api: { list: 'published', listExtra: EMPTY_LIST }, claim: claimPanel({ kind: 'not-on-list' }) },
   'h-close': { label: 'Host · claims open, close next', campaign: campaign({ participants: 38, settlement: CLAIMS }), connected: true, host: true, api: { list: 'published' } },
   'h-closed': { label: 'Host · closed, 30 days', campaign: campaign({ status: 'Closed', participants: 38, settlement: CLOSED }), connected: true, host: true, api: { list: 'published' } },
   'h-swept': { label: 'Host · swept', campaign: campaign({ status: 'Closed', participants: 38, settlement: SWEPT }), connected: true, host: true, api: { list: 'published' } },
+  // No reward in the contract, and "Take back what's left".
+  'p-no-reward': { label: 'Participant · open · no reward locked', campaign: campaign({ ...OPEN, settlement: NO_REWARD }), connected: true, joined: true },
+  'p-no-reward-ended': { label: 'Participant · ended · no reward locked', campaign: campaign({ settlement: NO_REWARD }), connected: true, joined: true },
+  'h-draft-no-reward': { label: 'Host · draft · no reward locked', campaign: campaign({ status: 'Draft', startDate: at(1 * D), endDate: at(8 * D), participants: 0, settlement: NO_REWARD }), connected: true, host: true },
+  'h-open-no-reward': { label: 'Host · open · no reward locked', campaign: campaign({ ...OPEN, participants: 38, settlement: NO_REWARD }), connected: true, host: true },
+  'h-ended-no-reward': { label: 'Host · ended · no reward locked', campaign: campaign({ participants: 38, settlement: NO_REWARD }), connected: true, host: true },
+  'h-unknown-reward': { label: 'Host · open · locked reward didn’t load', campaign: campaign({ ...OPEN, participants: 38, settlement: undefined }), connected: true, host: true },
+  'h-take-back-wait': {
+    label: 'Host · closed · take back later',
+    campaign: campaign({ status: 'Closed', participants: 38, settlement: CLOSED }),
+    connected: true,
+    host: true,
+    api: { list: 'published' },
+    takeBack: held({ closedAt: Math.floor((now - 2 * D) / 1000), tokens: TOKENS_LEFT }),
+  },
+  'h-take-back': {
+    label: 'Host · 30 days over · take back tokens',
+    campaign: campaign({ status: 'Closed', participants: 38, endDate: at(-35 * D), startDate: at(-42 * D), settlement: CLOSED_31 }),
+    connected: true,
+    host: true,
+    api: { list: 'published' },
+    takeBack: held({ tokens: TOKENS_LEFT }),
+  },
+  'h-take-back-none': {
+    label: 'Host · 30 days over · nothing left',
+    campaign: campaign({ status: 'Closed', participants: 38, endDate: at(-35 * D), startDate: at(-42 * D), settlement: CLOSED_31 }),
+    connected: true,
+    host: true,
+    api: { list: 'published' },
+    takeBack: held({ tokens: { ...TOKENS_LEFT, left: BigInt(0) } }),
+  },
+  'h-take-back-error': {
+    label: 'Host · 30 days over · couldn’t check what’s left',
+    campaign: campaign({ status: 'Closed', participants: 38, endDate: at(-35 * D), startDate: at(-42 * D), settlement: CLOSED_31 }),
+    connected: true,
+    host: true,
+    api: { list: 'published' },
+    takeBack: 'error',
+  },
+  'h-cancelled': { label: 'Host · cancelled · tokens refunded', campaign: campaign({ status: 'Cancelled', participants: 0, settlement: merkle({ mode: 'UNSET' }) }), connected: true, host: true },
+  'h-cancelled-nft': {
+    label: 'Host · cancelled · NFTs still in the contract',
+    campaign: campaign({ status: 'Cancelled', participants: 0, reward: NFT_REWARD, settlement: NFT_LOCK }),
+    connected: true,
+    host: true,
+    takeBack: held({ status: 'Cancelled', closedAt: 0, nfts: { items: heldNFTs(130), complete: true } }),
+  },
+  'h-cancelled-nft-done': {
+    label: 'Host · cancelled · NFTs taken back',
+    campaign: campaign({ status: 'Cancelled', participants: 0, reward: NFT_REWARD, settlement: NFT_LOCK }),
+    connected: true,
+    host: true,
+    takeBack: held({ status: 'Cancelled', closedAt: 0, nfts: { items: [], complete: true } }),
+  },
+  'p-cancelled-nft': { label: 'Participant · cancelled · NFT campaign', campaign: campaign({ status: 'Cancelled', participants: 0, reward: NFT_REWARD, settlement: NFT_LOCK }) },
 }
 
 export function CampaignFixtures() {
   const [key, setKey] = useState<string | null>(null)
   const [payOpen, setPayOpen] = useState(false)
   const [verifyId, setVerifyId] = useState<string | null>(null)
+  const [question, setQuestion] = useState<string | null>(null)
   useEffect(() => {
     installExampleApi()
     const k = new URLSearchParams(window.location.search).get('state') ?? 'p-claimable'
@@ -469,6 +626,7 @@ export function CampaignFixtures() {
     setKey(FIXTURES[k] ? k : 'p-claimable')
     setPayOpen(!!f.payDialog)
     setVerifyId(f.verifyTask ?? null)
+    setQuestion(f.recordQuestion ?? null)
   }, [])
   useEffect(() => {
     // "More numbers" is a closed <details>; open it so the analytics table is on screen (and gated).
@@ -511,9 +669,11 @@ export function CampaignFixtures() {
         isHost={!!f.host}
         userTasks={userTasks}
         taskErrors={f.taskErrors ?? {}}
+        taskNotes={f.taskNotes}
         isJoined={!!f.joined}
         onConnect={() => {}}
         onStartTask={(taskId, type) => (type === 'ONCHAIN_TX' ? setPayOpen(true) : setVerifyId(taskId))}
+        onCheckAgain={() => {}}
         onRecordEnd={() => {}}
         isRecordingEnd={false}
         onCopyLink={() => {}}
@@ -522,6 +682,7 @@ export function CampaignFixtures() {
         onStatusChange={() => {}}
         extraChips={<ExampleChip />}
         claimOverride={f.claim?.(f.campaign)}
+        takeBackOverride={f.takeBack ?? null}
         moreNumbers={
           f.numbers ? <CampaignAnalytics campaign={f.campaign} participants={participants} participantAddresses={participants.map((p) => p.address)} isLoading={false} /> : undefined
         }
@@ -547,9 +708,10 @@ export function CampaignFixtures() {
           taskDescription={f.campaign.tasks[payIndex].description}
           request={payRequest}
           address={ME}
-          onVerified={async () => {}}
+          onVerified={async () => true}
         />
       )}
+      <RecordTaskDialog message={question} onAnswer={() => setQuestion(null)} />
     </>
   )
 }

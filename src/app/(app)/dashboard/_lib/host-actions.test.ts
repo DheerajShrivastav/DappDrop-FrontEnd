@@ -40,7 +40,8 @@ test('reclaim is offered only once the 30 days are over', () => {
   assert.equal(next(early).needsYou, undefined)
   assert.match(next(early).next, /^Reclaim from /)
   const late = c('b', { status: 'Closed', endDate: at(-60 * D), settlement: { mode: 'MERKLE_ERC20', erc20MerkleRoot: ROOT, closedAt: at(-1 - CLAIM_GRACE_PERIOD_MS) } })
-  assert.equal(next(late).needsYou?.action, 'Reclaim')
+  assert.equal(next(late).needsYou?.action, 'Take back')
+  assert.equal(next(late).needsYou?.hash, '#take-back')
   const swept = c('s', { status: 'Closed', settlement: { mode: 'MERKLE_ERC20', erc20Swept: true } })
   assert.equal(next(swept).next, 'Nothing left to do')
 })
@@ -69,4 +70,19 @@ test('the CSV quotes what needs quoting and defuses spreadsheet formulas', () =>
   assert.equal(lines[0], 'Campaign ID,Campaign,Status,Participants,Starts,Ends,Next')
   assert.ok(lines.some((l) => l.includes(`"'=HYPERLINK(""x"")"`)))
   assert.ok(lines.some((l) => l.includes('"Plain, with comma"')))
+})
+
+test('without a locked reward the next step never promises one', () => {
+  const settlement = { mode: 'UNSET', erc20EscrowedNet: '0' } as const
+  const draft = next(c('d', { status: 'Draft', settlement }))
+  assert.equal(draft.next, 'Can’t open: no reward locked')
+  assert.equal(draft.needsYou, undefined)
+  assert.equal(next(c('o', { settlement })).next, 'Ends on schedule · no reward locked')
+  assert.equal(next(c('e', { status: 'Ended', endDate: at(-2 * D), settlement })).needsYou?.action, 'Review and close')
+  assert.equal(next(c('x', { status: 'Closed', endDate: at(-60 * D), settlement: { ...settlement, closedAt: at(-40 * D) } })).needsYou, undefined)
+})
+
+test('a cancelled NFT campaign points at its NFTs; a token one is done', () => {
+  assert.match(next(c('n', { status: 'Cancelled', settlement: { mode: 'NFT' } })).next, /Take back the NFTs/)
+  assert.equal(next(c('t', { status: 'Cancelled', settlement: { mode: 'UNSET', erc20EscrowedNet: '5' } })).next, 'Nothing left to do')
 })

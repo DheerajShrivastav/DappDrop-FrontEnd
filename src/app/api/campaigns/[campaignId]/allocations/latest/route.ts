@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { verifyWalletSession } from '@/app/lib/dal'
 import { checkCampaignHost, hostCheckUnavailableResponse } from '@/lib/require-host'
-import { getLatestAllocation, getPublishedAllocation, getCachedTokenInfo } from '@/lib/allocation'
+import { getAllocationClaimState, getLatestAllocation, getPublishedAllocation, getCachedTokenInfo } from '@/lib/allocation'
 
 function serializeTree(
   tree: NonNullable<Awaited<ReturnType<typeof getLatestAllocation>>>,
@@ -66,10 +66,13 @@ export async function GET(
     if (!tree) {
       return NextResponse.json({ allocation: null, public: false, livePublishedVersion: null })
     }
-    const tokenInfo = await getCachedTokenInfo(tree.token)
+    const [tokenInfo, claimState] = await Promise.all([
+      getCachedTokenInfo(tree.token),
+      getAllocationClaimState(tree),
+    ])
     return NextResponse.json(
       {
-        allocation: serializeTree(tree, tokenInfo),
+        allocation: { ...serializeTree(tree, tokenInfo), ...claimState },
         public: false,
         livePublishedVersion: published?.version ?? null,
       },

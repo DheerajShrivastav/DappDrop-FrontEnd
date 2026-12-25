@@ -2,6 +2,7 @@
 
 import { useMemo, type ReactNode } from 'react'
 import Link from 'next/link'
+import { appFlags } from '@/config/app'
 import type { Campaign } from '@/lib/types'
 // Direct module imports, not the '@/components/app' barrel: the barrel pulls every primitive
 // (ScheduleField's calendar, ClaimActions…) into the route's first load.
@@ -186,7 +187,7 @@ function HostDashboard({ rows, overview }: { rows: HostRow[]; overview: Overview
                   <p className="mt-1 text-small text-ink-2">{next.needsYou!.detail}</p>
                 </div>
                 <Button asChild size="sm" variant={needs[0].campaign.id === campaign.id ? 'primary' : 'secondary'} className="justify-self-start">
-                  <Link href={`/campaign/${campaign.id}`} prefetch={false}>
+                  <Link href={`/campaign/${campaign.id}${next.needsYou!.hash ?? ''}`} prefetch={false}>
                     {next.needsYou!.action}
                     <span className="sr-only">: {campaign.title || `campaign #${campaign.id}`}</span>
                   </Link>
@@ -210,7 +211,7 @@ function HostDashboard({ rows, overview }: { rows: HostRow[]; overview: Overview
                 ? `${overview.humanityExcluded.toLocaleString('en-US')} left off by the humanity check`
                 : undefined,
           },
-          { label: 'Gas-free claims', value: overviewValue((o) => o.sponsoredClaims) },
+          ...(appFlags.sponsoredClaims ? [{ label: 'Gas-free claims', value: overviewValue((o) => o.sponsoredClaims) }] : []),
         ]}
       />
 

@@ -62,6 +62,8 @@ The DB is **not** a blockchain mirror — it only holds what the chain cannot:
 | `SocialVerification` | Proof records for Discord/Telegram/Twitter verifications. |
 | `PaymentVerification` | On-chain tx hash records for `ONCHAIN_TX` tasks. |
 | `User` | NextAuth user + `walletAddress`, `humanityVerified`, `discordId`. |
+| `AttestationRecord` | Every completion we sign, and the queue of the ones waiting to be recorded (`status`, `reason`, `txHash`). |
+| `SubmitterLease` | Which request may send from the submitting wallet right now. |
 
 ### Context providers (load order matters)
 
@@ -75,7 +77,15 @@ Web3Provider (RainbowKit + Wagmi + React Query)
 
 ### Task verification flow
 
-Since contracts PR #24, `completeTask()` on-chain self-verifies only `ONCHAIN_HOLD_ERC20` / `ONCHAIN_HOLD_ERC721` (a balance check in the transaction); every other type reverts `NotSelfVerifiable`. Those types go through `POST /api/verify-task` (and `GET /api/verify-humanity` for `HUMANITY_VERIFICATION`), where the backend checks the task and the `SIGNER_ROLE` key signs an EIP-712 attestation that is submitted via `verifyTaskCompletionWithSignature` (or self-submitted from the wallet with `submitAttestationFromWallet` if the backend couldn't). The `completeTask()` wrapper in `web3-service.ts` refuses non-hold types and uses `staticCall` as a pre-flight before sending.
+Since contracts PR #24, `completeTask()` on-chain self-verifies only `ONCHAIN_HOLD_ERC20` / `ONCHAIN_HOLD_ERC721` (a balance check in the transaction); every other type reverts `NotSelfVerifiable`. Those types go through `POST /api/verify-task` (and `POST /api/verify-humanity` for `HUMANITY_VERIFICATION`: it runs the check for the signed-in wallet and records the named task), where the backend checks the task and the `SIGNER_ROLE` key signs an EIP-712 attestation that is submitted via `verifyTaskCompletionWithSignature` (or self-submitted from the wallet with `submitAttestationFromWallet` if the backend couldn't). The `completeTask()` wrapper in `web3-service.ts` refuses non-hold types and uses `staticCall` as a pre-flight before sending.
+
+### Recording a checked task
+
+`attestTaskCompletion` (`src/lib/signer.ts`) answers a task the chain already has as done without sending anything, and takes new ones only while the campaign is open and inside its dates. It then stores an `AttestationRecord` and waits for it in the queue (`src/lib/attestation-queue.ts`): one waiting request at a time holds the `SubmitterLease` and sends everybody's records with `batchVerifyTaskCompletionWithSignatures`, one campaign per transaction, one transaction at a time. The pure decisions (dates, limits, choosing a batch, reading failures, the words people see) are in `src/lib/attestation-rules.ts`, with unit tests.
+
+- A route that records tasks sets `maxDuration = 60` and passes `recordingDeadline()` to `attestAndRespond`. Not recorded by then: 202 with `pending`; asking again picks the record up.
+- The signature leaves the server only when we can't pay (no funds, daily limit). The campaign page then asks before it opens the participant's wallet (`useRecordTask`).
+- Never hold a database transaction or session lock while waiting for the chain: the database is behind a transaction-mode pooler.
 
 ### Contract errors
 
@@ -103,6 +113,8 @@ All config is centralized in `src/app/config.ts`.
 | `DATABASE_URL` | All Prisma DB access |
 | `NEXT_PUBLIC_CAMPAIGN_FACTORY_CONTRACT` | All blockchain reads/writes |
 | `NEXT_PUBLIC_RPC_URL` | Read-only contract calls (no wallet needed) |
+| `SIGNER_PRIVATE_KEY` / `SUBMITTER_PRIVATE_KEY` | Signing checked tasks / the wallet that records them and pays the gas |
+| `SUBMITTER_DAILY_LIMIT`, `…_PER_CAMPAIGN`, `…_PER_WALLET` | Records that wallet sends in 24 hours (1000 / 500 / 50) |
 | `GEMINI_API_KEY` | AI campaign builder in create flow |
 | `DISCORD_BOT_TOKEN` | Discord membership verification in `/api/verify-task` |
 | `TELEGRAM_BOT_TOKEN` | Telegram membership verification |

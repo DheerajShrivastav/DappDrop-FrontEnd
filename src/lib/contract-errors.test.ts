@@ -205,3 +205,18 @@ test('fallbacks: unknown selector, wallet rejection, gas, network, our own Error
   assert.equal(contractErrorMessage(undefined), 'Transaction failed. Please try again.')
   assert.equal(decodeContractError(null), null)
 })
+
+test('the reward checks of the next contract version read in plain words', () => {
+  const none = describeContractError({ data: iface.encodeErrorResult('Web3Campaigns__CampaignHasNoReward', []) })
+  assert.equal(none.title, 'No reward locked')
+  assert.equal(describeContractError({ data: iface.encodeErrorResult('Web3Campaigns__RewardAlreadyFunded', []) }).title, 'The reward is already locked')
+})
+
+test('taking back too early or twice says so', () => {
+  const d = (name: string) =>
+    describeContractError({ data: iface.encodeErrorResult(name, []), invocation: { method: 'withdrawUnclaimedERC20' } }).message
+  assert.match(d('Web3Campaigns__CampaignNotYetEnded'), /30 days after you close/)
+  assert.match(d('Web3Campaigns__GracePeriodActive'), /30-day claim period/)
+  assert.equal(d('Web3Campaigns__AlreadySwept'), 'You already took back what was left.')
+  assert.match(d('Web3Campaigns__NothingToSweep'), /nothing left/)
+})

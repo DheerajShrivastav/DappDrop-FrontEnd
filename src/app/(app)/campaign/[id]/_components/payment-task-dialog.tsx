@@ -20,20 +20,25 @@ type Step =
   | { kind: 'checking'; hash: string }
   | { kind: 'recording' }
 
+// Also kept in memory, for browsers that block storage.
+const sentPayments = new Map<string, string>()
+
 const readPending = (key: string): string | null => {
   try {
     const v = window.localStorage.getItem(key)
     return v && TX_HASH.test(v) ? v : null
   } catch {
-    return null
+    return sentPayments.get(key) ?? null
   }
 }
 const writePending = (key: string, hash: string | null) => {
+  if (hash) sentPayments.set(key, hash)
+  else sentPayments.delete(key)
   try {
     if (hash) window.localStorage.setItem(key, hash)
     else window.localStorage.removeItem(key)
   } catch {
-    // Storage blocked: the retry then asks for the hash instead (the paste path).
+    // Storage blocked: after a reload the retry asks for the hash instead (the paste path).
   }
 }
 
@@ -42,8 +47,8 @@ const writePending = (key: string, hash: string | null) => {
  * nothing rendered, so payment tasks could never be completed (phase2-A-handoff.md).
  *
  * Pay → the wallet sends the exact amount to the host's address → the server checks that
- * transaction (from this wallet, to that address, that amount, on this network) and signs the
- * completion → `onVerified` records it on-chain (or the backend already has).
+ * transaction (from this wallet, to that address, that amount, on this network) and records the
+ * task on-chain → `onVerified` handles the case where it couldn't yet.
  *
  * A sent-but-unchecked payment is remembered per campaign / task / wallet, so a retry re-checks
  * that transaction rather than asking anyone to pay twice. A payment made outside the app can be
@@ -68,8 +73,8 @@ export function PaymentTaskDialog({
   taskDescription: string
   request: PaymentRequest
   address: string
-  /** Record the completion (self-submit the attestation if the backend didn't). Throws on failure. */
-  onVerified: (result: PaymentVerifyResult) => Promise<void>
+  /** The payment is checked. Resolves to whether the task is recorded; the row says so if it isn't. */
+  onVerified: (result: PaymentVerifyResult) => Promise<boolean>
 }) {
   const storageKey = pendingPaymentKey(campaignId, taskId, address)
   const chain = deploymentChainFor(request.chainId)
@@ -100,9 +105,9 @@ export function PaymentTaskDialog({
     try {
       const result = await verifyTaskPayment(campaignId, taskIndex, hash, address)
       setStep({ kind: 'recording' })
-      await onVerified(result)
-      writePending(storageKey, null)
-      setPending(null)
+      // Not recorded yet? Keep the hash, so checking again looks at this payment.
+      const recorded = await onVerified(result)
+      writePending(storageKey, recorded ? null : hash)
       onOpenChange(false)
     } catch (e) {
       // Keep the hash: the payment went through, only the check or the recording didn't.
@@ -190,7 +195,7 @@ export function PaymentTaskDialog({
             <Spinner />
             {step.kind === 'confirm-in-wallet' && 'Confirm the payment in your wallet…'}
             {step.kind === 'confirming' && 'Waiting for the network to confirm it…'}
-            {step.kind === 'checking' && 'Checking the payment…'}
+            {step.kind === 'checking' && 'Checking the payment and recording the task…'}
             {step.kind === 'recording' && 'Recording the task on-chain…'}
           </p>
         )}

@@ -2,26 +2,40 @@
 // OAuth redirect target for the Humanity SDK.
 // After Humanity redirects here with an auth code, the HumanityProvider
 // (loaded via layout) exchanges it for a token. This page watches for
-// auth completion, reads the configured preset from sessionStorage,
-// verifies it server-side, saves to DB, and redirects back to the campaign page.
+// auth completion, has the server run the check for the signed-in wallet and
+// record the task it was started from, and redirects back to the campaign page.
 'use client'
 
 import { Suspense, useEffect, useState, useRef } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { useAuth, useHumanity } from '@humanity-org/react-sdk'
+import { useAuth } from '@humanity-org/react-sdk'
 // Direct module imports, not the '@/components/app' barrel: the barrel pulls every primitive
 // (ScheduleField's calendar, ClaimActions…) into the route's first load.
 import { Button, Spinner } from '@/components/app/button'
 import { ErrorState } from '@/components/app/states'
 import { PageContainer, PageHeader } from '@/components/app/page-header'
+import { useWallet } from '@/context/wallet-provider'
+import { runHumanityCheck, signInForHumanityCheck } from '@/lib/humanity-check-client'
+
+/** The task the check was started from, stored by the dialog before the redirect. */
+function startedFrom(): { campaignId: string; taskId: string } | null {
+  try {
+    const context = JSON.parse(sessionStorage.getItem('humanity_task_context') ?? 'null')
+    return context?.campaignId && context?.taskId ? context : null
+  } catch {
+    return null
+  }
+}
 
 function CallbackContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
+  const { address } = useWallet()
   const { isAuthenticated, isLoading, accessToken, error: authError } = useAuth()
-  const { verify } = useHumanity()
   const [error, setError] = useState<string | null>(null)
+  // The check needs the wallet's own DappDrop sign-in: offer it here, then run the check.
+  const [needsWalletSignIn, setNeedsWalletSignIn] = useState(false)
   const [status, setStatus] = useState('Completing sign-in…')
   const processedRef = useRef(false)
 
@@ -55,79 +69,40 @@ function CallbackContent() {
     if (processedRef.current) return
     processedRef.current = true
 
-    async function completeVerification() {
-      try {
-        setStatus('Checking your humanity status…')
+    runCheck(accessToken)
+  }, [isAuthenticated, isLoading, accessToken, oauthError])
 
-        // Read the presets that were stored before the OAuth redirect.
-        // May be a JSON array (new) or a plain string (old campaigns).
-        const storedRaw = sessionStorage.getItem('humanity_preset') ?? 'is_human'
-        let storedPresets: string[]
-        try {
-          const parsed = JSON.parse(storedRaw)
-          storedPresets = Array.isArray(parsed) ? parsed : [parsed]
-        } catch {
-          // Old format: plain string like "is_human"
-          storedPresets = [storedRaw]
-        }
-
-        // Client-side verify the first preset for UX feedback only
-        await verify(storedPresets[0])
-
-        setStatus('Saving the result…')
-
-        // Send accessToken + all presets to backend for server-side verification.
-        // The server validates the token against each preset.
-        const walletAddress = sessionStorage.getItem('humanity_wallet_address')
-        let serverIsHuman = false
-        let serverVerifiedAt: string | undefined
-
-        if (walletAddress) {
-          const response = await fetch('/api/verify-humanity', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              walletAddress,
-              accessToken,
-              preset: storedPresets,
-            }),
-          })
-          const data = await response.json()
-
-          if (!response.ok || !data.success) {
-            throw new Error(data.error || 'Server-side verification failed')
-          }
-
-          serverIsHuman = data.isHuman
-          serverVerifiedAt = data.verifiedAt
-        }
-
-        // Store the server-validated result for the campaign page to pick up
-        sessionStorage.setItem(
-          'humanity_verification_result',
-          JSON.stringify({
-            isHuman: serverIsHuman,
-            verifiedAt: serverVerifiedAt ?? new Date().toISOString(),
-          }),
-        )
-
-        setStatus('Taking you back to the campaign…')
-
-        // Redirect back to the campaign page
-        const returnPath = sessionStorage.getItem('humanity_return_to')
-        sessionStorage.removeItem('humanity_return_to')
-        sessionStorage.removeItem('humanity_preset')
-
-        router.replace(returnPath || '/')
-      } catch (err: any) {
-        console.error('Verification error on callback:', err)
-        setError(err.message || 'Verification failed. Please try again.')
-        processedRef.current = false
-      }
+  async function runCheck(token: string) {
+    setError(null)
+    setStatus('Checking with Humanity…')
+    const outcome = await runHumanityCheck({
+      accessToken: token,
+      walletAddress: sessionStorage.getItem('humanity_wallet_address'),
+      task: startedFrom(),
+    })
+    setNeedsWalletSignIn(outcome.kind === 'wallet-sign-in')
+    if (outcome.kind !== 'verified') {
+      setError(outcome.message)
+      return
     }
 
-    completeVerification()
-  }, [isAuthenticated, isLoading, accessToken, oauthError, verify, router])
+    // Store the server's result for the campaign page to pick up
+    sessionStorage.setItem('humanity_verification_result', JSON.stringify({ isHuman: true, task: outcome.task }))
+    setStatus('Taking you back to the campaign…')
+
+    const returnPath = sessionStorage.getItem('humanity_return_to')
+    sessionStorage.removeItem('humanity_return_to')
+    router.replace(returnPath || '/')
+  }
+
+  async function signInThenCheck() {
+    if (!accessToken) return
+    setError(null)
+    setStatus('Waiting for your wallet…')
+    const problem = await signInForHumanityCheck(address, sessionStorage.getItem('humanity_wallet_address'))
+    if (problem) setError(problem)
+    else await runCheck(accessToken)
+  }
 
   if (error) {
     const returnPath = sessionStorage.getItem('humanity_return_to') || '/'
@@ -136,12 +111,15 @@ function CallbackContent() {
         <PageHeader title="Humanity check" />
         <ErrorState
           className="mt-10"
-          title="The humanity check didn’t go through."
+          title={needsWalletSignIn ? 'One more step: sign in with your wallet.' : 'The humanity check didn’t go through.'}
           reason={error}
           action={
-            <Button variant="secondary" onClick={() => router.replace(returnPath)}>
-              Go back and try again
-            </Button>
+            <div className="flex flex-wrap gap-3">
+              {needsWalletSignIn && <Button onClick={signInThenCheck}>Sign in with your wallet</Button>}
+              <Button variant="secondary" onClick={() => router.replace(returnPath)}>
+                Go back and try again
+              </Button>
+            </div>
           }
         />
       </PageContainer>

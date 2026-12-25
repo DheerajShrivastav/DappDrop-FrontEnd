@@ -20,7 +20,6 @@ import {
   getCampaignParticipantAddresses,
   endCampaign,
   completeTask,
-  submitAttestationFromWallet,
   getUserTaskCompletionStatus,
   mapContractRevertToMessage,
 } from '@/lib/web3-service'
@@ -30,8 +29,11 @@ import { LoadingRegion, Skeleton, ClaimSkeleton, RowsSkeleton } from '@/componen
 import { PageContainer, PageHeader } from '@/components/app/page-header'
 import { useDocumentTitle } from '@/components/app/document-title'
 import { CampaignView } from './_components/campaign-view'
+import { NotRecordedYetError, useRecordTask } from './_components/record-task'
 import { getCampaignStatus } from '@/lib/campaign-status'
 import { DEPLOYMENT_CHAIN } from '@/lib/deployment-chain'
+import { extraPresets } from '@/lib/humanity-presets'
+import type { HumanityTaskResult } from '@/lib/humanity-reply'
 import { paymentRequestFromTask } from '@/lib/payment-request'
 import type { PaymentVerifyResult } from '@/lib/payment-task-client'
 
@@ -91,6 +93,9 @@ export default function CampaignDetailsPage() {
   const [loadFailed, setLoadFailed] = useState(false)
   // The last verification failure per task, in words: the row shows "! Couldn't verify: …".
   const [taskErrors, setTaskErrors] = useState<Record<string, string>>({})
+  // Tasks that passed their check but aren't on-chain yet, with the reason.
+  const [taskNotes, setTaskNotes] = useState<Record<string, string>>({})
+  const checkedWithRef = useRef<Record<string, { postUrl?: string } | undefined>>({})
   const [isRecordingEnd, setIsRecordingEnd] = useState(false)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const fetchInFlightRef = useRef<Promise<void> | null>(null)
@@ -119,6 +124,7 @@ export default function CampaignDetailsPage() {
   const [paymentTaskId, setPaymentTaskId] = useState<string | null>(null)
 
   const campaignId = id as string
+  const { recordAttestation, recordDialog } = useRecordTask(campaignId)
 
   // Handler to open verification dialog
   const handleOpenVerifyDialog = (
@@ -230,44 +236,42 @@ export default function CampaignDetailsPage() {
     }
   }
 
-  // v0.6.0: attested tasks are recorded via an EIP-712 signature, NOT the old
-  // client completeTask (which now reverts TaskManagedBySignature). The backend signs
-  // and, by default, submits. If it couldn't submit, self-submit the returned signature
-  // from the connected wallet (BR-V3 fallback). Shared by /api/verify-task and the payment
-  // dialog (/api/tasks/verify-payment), which return the same attestation shape.
-  const recordAttestation = async (result: {
-    attested?: boolean
-    submitted?: boolean
-    attestation?: PaymentVerifyResult['attestation']
-  }) => {
-    if (!result.attested || result.submitted) return
-    if (!result.attestation?.signature) {
-      throw new Error('Verified, but completion could not be recorded on-chain. Please try again.')
-    }
-    await submitAttestationFromWallet(
-      campaignId,
-      result.attestation.participant,
-      result.attestation.taskIndex,
-      result.attestation.completed,
-      result.attestation.deadline,
-      result.attestation.signature,
-    )
+  // A checked task that isn't on-chain yet is a note on its row, not a failure. False for any
+  // other error.
+  const noteNotRecorded = (taskId: string, error: unknown): boolean => {
+    if (!(error instanceof NotRecordedYetError)) return false
+    setTaskNotes((prev) => ({ ...prev, [taskId]: error.message }))
+    toast({ title: 'Not recorded yet', description: error.message })
+    return true
   }
 
-  // The payment dialog's last step: the server checked the payment and signed the completion.
-  // Throws back into the dialog (which keeps the payment's hash for a re-check) on failure.
-  const handlePaymentVerified = async (taskId: string, result: PaymentVerifyResult) => {
+  // [Check again] on such a row: the server picks up where it was.
+  const handleCheckAgain = (taskId: string, taskType: TaskType['type']) => {
+    if (taskType === 'ONCHAIN_TX') {
+      // The dialog remembers the payment and offers to check it.
+      setPaymentTaskId(taskId)
+      setIsPaymentDialogOpen(true)
+      return
+    }
+    void handleTaskVerification(taskId, taskType, checkedWithRef.current[taskId])
+  }
+
+  // The payment dialog's last step: the server checked the payment. Resolves to whether the task
+  // is recorded; the dialog keeps the payment's hash for a re-check if it isn't.
+  const handlePaymentVerified = async (taskId: string, result: PaymentVerifyResult): Promise<boolean> => {
+    setTaskErrors(({ [taskId]: _, ...rest }) => rest)
+    setTaskNotes(({ [taskId]: _, ...rest }) => rest)
     try {
       await recordAttestation(result)
     } catch (e) {
-      // The self-submit's contract revert, decoded (the dialog shows this message as is).
-      throw new Error(mapContractRevertToMessage(e))
+      if (noteNotRecorded(taskId, e)) return false
+      throw e
     }
-    setTaskErrors(({ [taskId]: _, ...rest }) => rest)
     setUserTasks((prev) => prev.map((t) => (t.taskId === taskId ? { ...t, completed: true } : t)))
     toast({ title: 'Task done', description: 'Payment checked. One step closer to your reward.' })
     if (!isJoined) setIsJoined(true)
     await fetchAllCampaignData(true)
+    return true
   }
 
   // Handler for task verification
@@ -290,6 +294,8 @@ export default function CampaignDetailsPage() {
         task.taskId === taskId ? { ...task, isCompleting: true } : task,
       ),
     )
+    setTaskNotes(({ [taskId]: _, ...rest }) => rest)
+    checkedWithRef.current[taskId] = extra
 
     try {
       // Handle HUMANITY_VERIFICATION task type - check verification status before proceeding
@@ -300,11 +306,7 @@ export default function CampaignDetailsPage() {
         const humanityData = await humanityResponse.json()
 
         if (!humanityData.success || !humanityData.isHuman) {
-          // User is not verified, show modal
-          setIsHumanityModalOpen(true)
-          throw new Error(
-            'Please complete Humanity Protocol verification first',
-          )
+          throw new Error('this wallet’s Humanity check has to be run again.')
         }
         // If verified, continue with normal flow
         if (humanityData.isHuman) {
@@ -327,12 +329,14 @@ export default function CampaignDetailsPage() {
         }),
       })
 
-      const result = await response.json()
+      const result = await response.json().catch(() => ({})) // no JSON when the server ran out of time
 
       if (!response.ok || !result.success || !result.verified) {
-        throw new Error(result.message || result.error || 'Verification failed.')
+        const message = result.message || result.error || 'We couldn’t check this task just now. Try again in a minute.'
+        throw result.verified ? new NotRecordedYetError(message) : new Error(message)
       }
 
+      setIsVerifyDialogOpen(false)
       await recordAttestation(result)
 
       toast({
@@ -349,10 +353,8 @@ export default function CampaignDetailsPage() {
 
       return true
     } catch (error: any) {
-      // Covers the verifier's own messages (plain Errors pass through) and the attestation
-      // self-submit's contract reverts (ParticipantLimitReached, SignatureExpired, …), decoded
-      // by custom error rather than matched as text.
-      const description = mapContractRevertToMessage(error)
+      if (noteNotRecorded(taskId, error)) return false
+      const description = mapContractRevertToMessage(error) // the verifier's own messages pass through
       setTaskErrors((prev) => ({ ...prev, [taskId]: description }))
       toast({ variant: 'destructive', title: 'Couldn’t verify that task', description })
       return false
@@ -416,10 +418,18 @@ export default function CampaignDetailsPage() {
             address?.toLowerCase() === fetchedCampaign.host.toLowerCase()
 
           if (isHostForCampaign && fetchedCampaign.participants > 0) {
-            const addresses = await getCampaignParticipantAddresses(campaignId)
-            setParticipantAddresses(addresses)
-            const data = await getCampaignParticipants(fetchedCampaign)
-            setParticipants(data)
+            // Only the host's numbers need these; the rest of the page works without them.
+            try {
+              setParticipantAddresses(await getCampaignParticipantAddresses(campaignId))
+              setParticipants(await getCampaignParticipants(fetchedCampaign))
+            } catch (e) {
+              console.warn('Could not read the participants:', e)
+              toast({
+                variant: 'destructive',
+                title: 'Participants didn’t load',
+                description: 'The rest of the page works. Try again in a few minutes.',
+              })
+            }
           } else {
             setParticipantAddresses([])
             setParticipants([])
@@ -513,184 +523,47 @@ export default function CampaignDetailsPage() {
         return
       }
 
+      const context = taskContextRaw ? JSON.parse(taskContextRaw) : null
+      const isTaskHere =
+        context?.campaignId === campaignId && campaign.tasks.some((task) => task.id === context.taskId)
       if (verification.isHuman) {
-        if (taskContextRaw) {
-          const taskContext = JSON.parse(taskContextRaw)
-          if (taskContext.campaignId === campaignId && taskContext.taskId) {
-            const taskIndex = campaign.tasks.findIndex(
-              (task) => task.id === taskContext.taskId,
-            )
-            if (taskIndex !== -1) {
-              // Check if this task is already completed on-chain (e.g. from a prior attempt)
-              const alreadyDone = userTasks.find(
-                (ut) => ut.taskId === taskContext.taskId,
-              )?.completed
-
-              if (alreadyDone) {
-                // Task already completed — just update UI state
-                setUserHumanityStatus(true)
-                toast({
-                  title: 'Task Already Completed',
-                  description:
-                    'This humanity verification task was already completed.',
-                })
-                return
-              }
-
-              // v0.6.0: HUMANITY_VERIFICATION is an attested task (completeTask now reverts
-              // TaskManagedBySignature for it). Route through the shared verify+attest flow —
-              // it POSTs /api/verify-task, signs/submits (or self-submits) the EIP-712
-              // attestation, updates userTasks, refreshes campaign data, and shows its own
-              // success/failure toast. handleTaskVerification never throws (it reports
-              // failure via its own toast + a `false` return), so we branch on the return
-              // value rather than try/catch.
-              ;(async () => {
-                const success = await handleTaskVerification(
-                  taskContext.taskId,
-                  'HUMANITY_VERIFICATION',
-                )
-                if (success) {
-                  setUserHumanityStatus(true)
-                  if (!isJoined) setIsJoined(true)
-                  return
-                }
-
-                // Failure path: re-check on-chain state directly — a prior attempt (or a
-                // backend-submitted attestation whose response we failed to process) may
-                // have actually completed the task despite the reported failure.
-                let taskAlreadyDone = false
-                try {
-                  const status = await getUserTaskCompletionStatus(
-                    campaignId,
-                    address,
-                    campaign.tasks,
-                  )
-                  taskAlreadyDone = status[taskContext.taskId] === true
-                } catch {
-                  /* ignore re-check errors */
-                }
-
-                if (taskAlreadyDone) {
-                  setUserHumanityStatus(true)
-                  setUserTasks((prevTasks) =>
-                    prevTasks.map((task) =>
-                      task.taskId === taskContext.taskId
-                        ? { ...task, completed: true }
-                        : task,
-                    ),
-                  )
-                  toast({
-                    title: 'Task Already Completed',
-                    description:
-                      'This task was already completed on the blockchain.',
-                  })
-                } else {
-                  // handleTaskVerification already showed a specific destructive toast —
-                  // just reset local state so the user can retry.
-                  setUserHumanityStatus(null)
-                }
-              })()
-              return
-            }
-          }
-        }
-
-        // No task context — just mark identity as verified
-        setUserHumanityStatus(true)
-      } else {
-        toast({
-          variant: 'destructive',
-          title: 'Verification Failed',
-          description:
-            'Humanity Protocol did not verify this wallet as human. Please ensure you have completed Palm verification.',
-        })
+        void handleHumanityVerificationComplete(verification.task, isTaskHere ? context.taskId : null)
       }
     } catch (e) {
       console.error('Error processing humanity verification result:', e)
     }
   }, [address, isConnected, campaign, campaignId])
 
-  // Handle humanity verification completion (kept for direct calls)
-  const handleHumanityVerificationComplete = async (isHuman: boolean) => {
-    if (!isHuman) {
-      toast({
-        variant: 'destructive',
-        title: 'Verification Failed',
-        description: 'You are not verified as human by Humanity Protocol.',
-      })
-      return
-    }
-
-    if (verifyingTaskId && campaign) {
-      const taskIndex = campaign.tasks.findIndex(
-        (task) => task.id === verifyingTaskId,
-      )
-      if (taskIndex !== -1) {
-        // Check if this task is already completed on-chain
-        const alreadyDone = userTasks.find(
-          (ut) => ut.taskId === verifyingTaskId,
-        )?.completed
-
-        if (alreadyDone) {
-          setUserHumanityStatus(true)
-          toast({
-            title: 'Task Already Completed',
-            description:
-              'This humanity verification task was already completed.',
-          })
-        } else {
-          // v0.6.0: HUMANITY_VERIFICATION is attested, not self-verified — completeTask now
-          // reverts TaskManagedBySignature for it. Route through the shared verify+attest
-          // flow (never throws; reports failure via its own toast + a `false` return).
-          const success = await handleTaskVerification(
-            verifyingTaskId,
-            'HUMANITY_VERIFICATION',
-          )
-
-          if (success) {
-            setUserHumanityStatus(true)
-            if (!isJoined) setIsJoined(true)
-          } else {
-            // Re-check on-chain state directly before giving up — a prior attempt (or a
-            // backend-submitted attestation we failed to process) may have landed anyway.
-            let taskAlreadyDone = false
-            try {
-              const status = await getUserTaskCompletionStatus(
-                campaignId,
-                address!,
-                campaign.tasks,
-              )
-              taskAlreadyDone = status[verifyingTaskId] === true
-            } catch {
-              /* ignore re-check errors */
-            }
-
-            if (taskAlreadyDone) {
-              setUserHumanityStatus(true)
-              setUserTasks((prevTasks) =>
-                prevTasks.map((task) =>
-                  task.taskId === verifyingTaskId
-                    ? { ...task, completed: true }
-                    : task,
-                ),
-              )
-              toast({
-                title: 'Task Already Completed',
-                description:
-                  'This task was already completed on the blockchain.',
-              })
-            } else {
-              // handleTaskVerification already showed a specific destructive toast.
-              setUserHumanityStatus(null)
-            }
-          }
+  // The server ran the Humanity check: this wallet counts as human, and `recorded` is what
+  // happened to the task the check was started from (signed for this wallet to record itself when
+  // the server couldn't). Without it ("Complete Task" in the dialog) the task is still to record.
+  const handleHumanityVerificationComplete = async (
+    recorded?: HumanityTaskResult | null,
+    taskId: string | null = verifyingTaskId,
+  ) => {
+    setUserHumanityStatus(true)
+    if (!taskId) {
+      toast({ title: 'You’re verified', description: 'This wallet now counts as human.' })
+    } else if (!recorded) {
+      const done = await handleTaskVerification(taskId, 'HUMANITY_VERIFICATION')
+      // The stored check wasn't enough: the dialog offers the full check again.
+      if (!done) setUserHumanityStatus(null)
+    } else {
+      try {
+        if (!recorded.success) throw new Error(recorded.message || 'the task couldn’t be recorded.')
+        await recordAttestation(recorded)
+        setTaskErrors(({ [taskId]: _, ...rest }) => rest)
+        setUserTasks((prev) => prev.map((t) => (t.taskId === taskId ? { ...t, completed: true } : t)))
+        toast({ title: 'Task done', description: 'One step closer to your reward.' })
+        if (!isJoined) setIsJoined(true)
+      } catch (error) {
+        if (!noteNotRecorded(taskId, error)) {
+          const description = mapContractRevertToMessage(error)
+          setTaskErrors((prev) => ({ ...prev, [taskId]: description }))
+          toast({ variant: 'destructive', title: 'You’re verified, but the task isn’t recorded yet', description })
         }
       }
-    } else {
-      toast({
-        title: 'Verification Successful!',
-        description: 'Your wallet is verified as human.',
-      })
+      await fetchAllCampaignData(true)
     }
 
     setIsHumanityModalOpen(false)
@@ -738,6 +611,7 @@ export default function CampaignDetailsPage() {
   // and tasks are closed. Anyone can record the end (endCampaign is permissionless then).
   const displayStatus = campaign ? getCampaignStatus(campaign) : null
   const isTimeExpiredNotClosed = displayStatus?.state === 'ended_unrecorded'
+  const humanityPreset = campaign?.tasks.find((t) => t.id === verifyingTaskId)?.metadata?.humanityPreset
 
   useDocumentTitle(campaign?.title)
 
@@ -798,9 +672,11 @@ export default function CampaignDetailsPage() {
         isHost={!!isHostOfCampaign}
         userTasks={userTasks}
         taskErrors={taskErrors}
+        taskNotes={taskNotes}
         isJoined={isJoined}
         onConnect={connectWallet}
         onStartTask={handleOpenVerifyDialog}
+        onCheckAgain={handleCheckAgain}
         onRecordEnd={handleRecordEnd}
         isRecordingEnd={isRecordingEnd}
         onCopyLink={handleCopyLink}
@@ -855,20 +731,18 @@ export default function CampaignDetailsPage() {
         )
       })()}
 
+      {recordDialog}
+
       {/* Humanity Verification Modal - Lazy loaded */}
       <HumanityVerificationModal
         isOpen={isHumanityModalOpen}
         onOpenChange={setIsHumanityModalOpen}
         campaignId={campaignId}
         taskId={verifyingTaskId || undefined}
-        isVerified={userHumanityStatus === true}
-        onVerificationComplete={handleHumanityVerificationComplete}
-        preset={
-          verifyingTaskId
-            ? (campaign?.tasks.find((t) => t.id === verifyingTaskId)?.metadata
-                ?.humanityPreset ?? 'is_human')
-            : 'is_human'
-        }
+        // A task that asks for more than the human check always runs its own check.
+        isVerified={userHumanityStatus === true && extraPresets(humanityPreset).length === 0}
+        onVerificationComplete={(recorded) => handleHumanityVerificationComplete(recorded)}
+        preset={humanityPreset}
       />
 
     </>

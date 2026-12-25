@@ -1,5 +1,9 @@
 # Image Upload Fix - Technical Documentation
 
+> Historical. The component no longer saves by itself (mode 2 below): it returns `{ url, token }` and
+> the create wizard saves them. The current rules are in
+> [security-implementation.md](security-implementation.md).
+
 ## Problem Statement
 
 The campaign image upload feature was not working correctly when trying to update images for existing campaigns. The issue was that while creating the campaign, the image URL needed to be saved to the database, but the campaign ID was not available at that point.

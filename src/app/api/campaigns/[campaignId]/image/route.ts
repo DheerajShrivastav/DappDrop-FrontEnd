@@ -1,33 +1,75 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { prisma } from '@/lib/prisma'
-import { ethers } from 'ethers'
-import config from '@/app/config'
-import Web3Campaigns from '@/lib/abi/Web3Campaigns.json'
+import type { CampaignCache } from '@prisma/client'
 import { UTApi } from 'uploadthing/server'
-import { extractFileKeyFromUrl } from '@/lib/uploadthing'
-import { verifyAuthentication } from '@/lib/auth-utils'
+import config from '@/app/config'
+import { verifyWalletSession } from '@/app/lib/dal'
+import { extractFileKeyFromUrl, isHttpsUrl } from '@/lib/cover-image'
+import { prisma } from '@/lib/prisma'
+import {
+  checkCampaignHost,
+  hostCheckUnavailableResponse,
+  ONCHAIN_STATUS_DRAFT,
+  type HostCheck,
+} from '@/lib/require-host'
+import { isUploadTokenValid } from '@/lib/upload-token'
+import { getEntrypointReadContract } from '@/lib/web3-service'
 
 const utapi = new UTApi()
 
+/** What a campaign without a saved row counts as (the column defaults in schema.prisma). */
+const POLICY_DEFAULTS = { humanityGated: false, allocationPolicy: 'EQUAL_SPLIT' }
+
+/** The reply to anyone but the campaign's host. */
+function refusal(check: Exclude<HostCheck, { kind: 'host' }>): NextResponse {
+  if (check.kind === 'unauthenticated') {
+    return NextResponse.json({ error: 'Not authenticated' }, { status: 401 })
+  }
+  if (check.kind === 'unavailable') return hostCheckUnavailableResponse(check)
+  return NextResponse.json(
+    { error: 'Only this campaign’s host can change its details.' },
+    { status: 403 },
+  )
+}
+
+/** Campaign numbers start again with every deployment, so a row may describe another campaign. */
+const isCurrentDeployment = (row: CampaignCache): boolean =>
+  row.contractAddress.toLowerCase() === config.campaignFactoryAddress.toLowerCase()
+
+/**
+ * Remove the uploaded cover this campaign no longer shows, unless another campaign shows it too.
+ * Never fails the request: by now the row is saved.
+ */
+async function deleteReplacedCover(row: CampaignCache): Promise<void> {
+  const fileKey = row.imageUrl && extractFileKeyFromUrl(row.imageUrl)
+  if (!fileKey) return
+  try {
+    const shownElsewhere = await prisma.campaignCache.findFirst({
+      where: { id: { not: row.id }, imageUrl: { contains: fileKey } },
+      select: { id: true },
+    })
+    if (!shownElsewhere) await utapi.deleteFiles(fileKey)
+  } catch (e) {
+    console.warn('[campaign-image] could not delete a replaced cover:', e)
+  }
+}
+
+// POST — save a campaign's cover, descriptions, reward name and allocation policy. HOST-ONLY.
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ campaignId: string }> }
 ) {
   try {
-    // Await params in Next.js 15
-    const resolvedParams = await params
-    const campaignIdString = resolvedParams.campaignId
+    const campaignId = parseInt((await params).campaignId)
+    if (isNaN(campaignId)) {
+      return NextResponse.json({ error: 'Invalid campaignId' }, { status: 400 })
+    }
 
-    console.log(
-      '📥 Image save request received for campaign:',
-      campaignIdString
-    )
+    const host = await checkCampaignHost(campaignId, verifyWalletSession)
+    if (host.kind !== 'host') return refusal(host)
 
-    // Parse request body
     const {
       imageUrl,
-      signature,
-      message,
+      uploadToken,
       shortDescription,
       longDescription,
       rewardType,
@@ -36,39 +78,14 @@ export async function POST(
       allocationPolicy,
     } = await request.json()
 
-    console.log('📥 Request data received')
-
-    // Authentication: Verify signature to get authenticated address
-    if (!signature || !message) {
-      console.error('❌ Missing authentication credentials')
+    if (typeof imageUrl !== 'string' || !isHttpsUrl(imageUrl)) {
       return NextResponse.json(
-        { error: 'Authentication required' },
-        { status: 401 }
+        { error: 'Use an https:// link for the image.' },
+        { status: 400 },
       )
     }
 
-    // Verify the signature and recover the signer's address
-    const authenticatedAddress = await verifyAuthentication(signature, message)
-    if (!authenticatedAddress) {
-      console.error('❌ Authentication failed: Invalid signature')
-      return NextResponse.json(
-        { error: 'Invalid authentication credentials' },
-        { status: 401 }
-      )
-    }
-
-    console.log('✅ Authenticated user:', authenticatedAddress)
-
-    if (!imageUrl || typeof imageUrl !== 'string') {
-      console.error('❌ Missing or invalid imageUrl')
-      return NextResponse.json(
-        { error: 'imageUrl is required and must be a string' },
-        { status: 400 }
-      )
-    }
-
-    // Prepare optional metadata fields
-    const metadataFields: Record<string, string | boolean | undefined> = {}
+    const metadataFields: Partial<CampaignCache> = {}
     if (shortDescription && typeof shortDescription === 'string') metadataFields.shortDescription = shortDescription
     if (longDescription && typeof longDescription === 'string') metadataFields.longDescription = longDescription
     if (rewardType && typeof rewardType === 'string') metadataFields.rewardType = rewardType
@@ -78,163 +95,89 @@ export async function POST(
     if (allocationPolicy && typeof allocationPolicy === 'string') metadataFields.allocationPolicy = allocationPolicy
     if (rewardName && typeof rewardName === 'string') metadataFields.rewardName = rewardName
 
-    const campaignId = parseInt(campaignIdString)
+    const row = await prisma.campaignCache.findFirst({ where: { campaignId } })
+    const saved = row && isCurrentDeployment(row) ? row : null
 
-    if (isNaN(campaignId)) {
-      console.error('❌ Invalid campaignId:', campaignIdString)
-      return NextResponse.json({ error: 'Invalid campaignId' }, { status: 400 })
+    // An uploaded file can be the cover only of its uploader's campaigns, which is also what lets
+    // us delete the file when the cover changes. A link to any other site needs no token.
+    const fileKey = extractFileKeyFromUrl(imageUrl)
+    if (
+      fileKey &&
+      imageUrl !== saved?.imageUrl &&
+      !isUploadTokenValid(uploadToken, fileKey, host.walletAddress)
+    ) {
+      return NextResponse.json(
+        { error: 'This image was uploaded by another wallet. Upload it yourself, or use a link from another site.' },
+        { status: 403 },
+      )
     }
 
-    console.log('🔍 Looking for campaign cache with campaignId:', campaignId)
-
-    // Check if campaign cache exists
-    let existingCache = await prisma.campaignCache.findFirst({
-      where: { campaignId },
-    })
-
-    console.log(
-      '🔍 Cache lookup result:',
-      existingCache ? 'Found' : 'Not found'
-    )
-
-    // If cache doesn't exist, we need to create it by fetching from blockchain
-    if (!existingCache) {
-      console.log(
-        `📡 Campaign cache not found for ${campaignId}, fetching from blockchain...`
+    // Participants join on these terms, so they are fixed once the campaign opens.
+    const current = saved ?? POLICY_DEFAULTS
+    const next = { ...current, ...metadataFields }
+    if (
+      host.status !== ONCHAIN_STATUS_DRAFT &&
+      (next.humanityGated !== current.humanityGated || next.allocationPolicy !== current.allocationPolicy)
+    ) {
+      return NextResponse.json(
+        { error: '“Verified humans only” and how rewards are split can only be set before the campaign opens.' },
+        { status: 409 },
       )
+    }
 
-      try {
-        // Fetch campaign data from blockchain
-        const provider = new ethers.JsonRpcProvider(
-          'https://ethereum-sepolia.publicnode.com'
-        )
-        const contract = new ethers.Contract(
-          config.campaignFactoryAddress!,
-          Web3Campaigns.abi,
-          provider
-        )
-
-        const onChainData = await contract.getCampaign(campaignId)
-
-        // Authorization: Verify that the authenticated user is the campaign host
-        if (
-          onChainData.host.toLowerCase() !== authenticatedAddress.toLowerCase()
-        ) {
-          console.error('❌ Authorization failed: User is not campaign host')
-          return NextResponse.json(
-            { error: 'Only the campaign host can update the image' },
-            { status: 403 }
-          )
-        }
-
-        console.log('✅ Authorization successful: User is campaign host')
-
-        console.log('✅ Creating campaign cache with data:', {
-          campaignId,
-          contractAddress: config.campaignFactoryAddress,
-          title: onChainData.name,
-          hostAddress: onChainData.host,
-          isActive: Number(onChainData.status) === 1,
-        })
-
-        // Create campaign cache entry
-        existingCache = await prisma.campaignCache.create({
-          data: {
-            campaignId,
-            contractAddress: config.campaignFactoryAddress!,
-            title: onChainData.name || `Campaign ${campaignId}`,
-            description: `Campaign hosted by ${onChainData.host}`,
-            hostAddress: onChainData.host,
-            isActive: Number(onChainData.status) === 1, // 1 = Open status
-            imageUrl,
-            ...metadataFields,
-            tags: [],
-            lastSyncedAt: new Date(),
-          },
-        })
-
-        console.log(
-          `✅ Created campaign cache for ${campaignId}:`,
-          existingCache.id
-        )
-      } catch (blockchainError: any) {
-        console.error('❌ Error fetching campaign from blockchain:', {
-          error: blockchainError.message,
-          code: blockchainError.code,
-          campaignId,
-        })
-        return NextResponse.json(
-          {
-            error:
-              'Failed to fetch campaign from blockchain. Please ensure the campaign exists.',
-          },
-          { status: 404 }
-        )
+    let campaign: CampaignCache
+    if (saved) {
+      campaign = await prisma.campaignCache.update({
+        where: { id: saved.id },
+        data: { imageUrl, ...metadataFields, lastSyncedAt: new Date() },
+      })
+      if (saved.imageUrl && extractFileKeyFromUrl(saved.imageUrl) !== fileKey) {
+        await deleteReplacedCover(saved)
       }
     } else {
-      console.log('✅ Campaign cache exists, updating...')
-      // Authorization: Verify that the authenticated user is the campaign host
-      if (
-        existingCache.hostAddress.toLowerCase() !==
-        authenticatedAddress.toLowerCase()
-      ) {
-        console.error('❌ Authorization failed: User is not campaign host')
+      let onChain
+      try {
+        onChain = await getEntrypointReadContract().getCampaign(campaignId)
+      } catch (e) {
+        console.error('[campaign-image] could not read the campaign from chain:', e)
         return NextResponse.json(
-          { error: 'Only the campaign host can update the image' },
-          { status: 403 }
+          { error: 'Could not read the campaign from the network. Please try again.' },
+          { status: 503 },
         )
       }
-
-      console.log('✅ Authorization successful: User is campaign host')
-
-      // Delete old image from UploadThing if it exists and is different from new one
-      if (existingCache.imageUrl && existingCache.imageUrl !== imageUrl) {
-        try {
-          // Extract file key from UploadThing URL
-          const oldImageKey = extractFileKeyFromUrl(existingCache.imageUrl)
-          if (oldImageKey) {
-            console.log('🗑️ Deleting old image:', oldImageKey)
-            await utapi.deleteFiles(oldImageKey)
-            console.log('✅ Old image deleted successfully')
-          }
-        } catch (deleteError) {
-          // Log error but don't fail the update
-          console.warn('⚠️ Failed to delete old image:', deleteError)
-        }
+      // Every field, so nothing is kept from a row that belongs to an earlier deployment.
+      const data = {
+        contractAddress: config.campaignFactoryAddress,
+        title: onChain.name || `Campaign ${campaignId}`,
+        description: `Campaign hosted by ${onChain.host}`,
+        hostAddress: onChain.host,
+        isActive: Number(onChain.status) === 1, // 1 = Open status
+        imageUrl,
+        shortDescription: null,
+        longDescription: null,
+        tags: [],
+        featuredUntil: null,
+        rewardType: null,
+        rewardName: null,
+        ...POLICY_DEFAULTS,
+        hiddenFromDiscovery: false,
+        hiddenReason: null,
+        ...metadataFields,
+        lastSyncedAt: new Date(),
       }
-
-      // Update imageUrl and metadata in database
-      existingCache = await prisma.campaignCache.update({
-        where: { id: existingCache.id },
-        data: {
-          imageUrl,
-          ...metadataFields,
-          lastSyncedAt: new Date(),
-        },
-      })
-
-      console.log('✅ Updated campaign cache image URL')
+      campaign = row
+        ? await prisma.campaignCache.update({ where: { id: row.id }, data })
+        : await prisma.campaignCache.create({ data: { campaignId, ...data } })
     }
-
-    console.log('✅ Image save successful for campaign:', campaignId)
 
     return NextResponse.json({
       success: true,
-      campaignId: existingCache.campaignId,
-      imageUrl: existingCache.imageUrl,
+      campaignId: campaign.campaignId,
+      imageUrl: campaign.imageUrl,
     })
-  } catch (error: any) {
-    console.error('❌ Error updating campaign image:', {
-      message: error.message,
-      stack: error.stack,
-      name: error.name,
-    })
-    return NextResponse.json(
-      {
-        error: 'Internal server error',
-      },
-      { status: 500 }
-    )
+  } catch (error) {
+    console.error('[campaign-image] saving failed:', error)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }
 
@@ -286,118 +229,37 @@ export async function GET(
   }
 }
 
-// DELETE endpoint to remove campaign images
-// Requires authentication and authorization - only campaign host can delete
+// DELETE — remove a campaign's cover. HOST-ONLY.
 export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ campaignId: string }> }
 ) {
   try {
-    const resolvedParams = await params
-    const campaignIdString = resolvedParams.campaignId
-    const campaignId = parseInt(campaignIdString)
-
+    const campaignId = parseInt((await params).campaignId)
     if (isNaN(campaignId)) {
       return NextResponse.json({ error: 'Invalid campaignId' }, { status: 400 })
     }
 
-    // Parse request body
-    const { signature, message } = await request.json()
+    const host = await checkCampaignHost(campaignId, verifyWalletSession)
+    if (host.kind !== 'host') return refusal(host)
 
-    // Authentication: Verify signature
-    if (!signature || !message) {
-      console.error('❌ Missing authentication credentials')
-      return NextResponse.json(
-        { error: 'Authentication required' },
-        { status: 401 }
-      )
-    }
-
-    const authenticatedAddress = await verifyAuthentication(signature, message)
-    if (!authenticatedAddress) {
-      console.error('❌ Authentication failed')
-      return NextResponse.json(
-        { error: 'Invalid authentication credentials' },
-        { status: 401 }
-      )
-    }
-
-    console.log('🗑️ Authenticated delete request from:', authenticatedAddress)
-
-    // Fetch campaign from database
-    const campaign = await prisma.campaignCache.findFirst({
-      where: { campaignId },
-    })
-
-    if (!campaign) {
-      return NextResponse.json({ error: 'Campaign not found' }, { status: 404 })
-    }
-
-    // Authorization: Verify the authenticated user is the campaign host
-    if (
-      campaign.hostAddress.toLowerCase() !== authenticatedAddress.toLowerCase()
-    ) {
-      console.error('❌ Authorization failed: User is not campaign host')
-      return NextResponse.json(
-        { error: 'Only the campaign host can delete campaign images' },
-        { status: 403 }
-      )
-    }
-
-    console.log('✅ Authorization successful')
-
-    // Check if campaign has an image to delete
-    if (!campaign.imageUrl) {
+    const row = await prisma.campaignCache.findFirst({ where: { campaignId } })
+    if (!row?.imageUrl || !isCurrentDeployment(row)) {
       return NextResponse.json(
         { error: 'Campaign has no image to delete' },
-        { status: 404 }
+        { status: 404 },
       )
     }
 
-    // Extract file key from the stored image URL
-    const fileKey = extractFileKeyFromUrl(campaign.imageUrl)
-    if (!fileKey) {
-      console.error('❌ Invalid image URL format in database')
-      return NextResponse.json(
-        { error: 'Invalid image URL format' },
-        { status: 400 }
-      )
-    }
+    await prisma.campaignCache.update({
+      where: { id: row.id },
+      data: { imageUrl: null, lastSyncedAt: new Date() },
+    })
+    await deleteReplacedCover(row)
 
-    console.log('🗑️ Deleting image:', fileKey)
-
-    // Delete from UploadThing
-    try {
-      await utapi.deleteFiles(fileKey)
-      console.log('✅ Image deleted from storage')
-
-      // Update database to remove image URL
-      await prisma.campaignCache.update({
-        where: { id: campaign.id },
-        data: {
-          imageUrl: null,
-          lastSyncedAt: new Date(),
-        },
-      })
-
-      console.log('✅ Image reference removed from database')
-
-      return NextResponse.json({
-        success: true,
-        message: 'Image deleted successfully',
-      })
-    } catch (deleteError) {
-      console.error('❌ Failed to delete image from storage')
-      return NextResponse.json(
-        { error: 'Failed to delete image from storage' },
-        { status: 500 }
-      )
-    }
+    return NextResponse.json({ success: true, message: 'Image deleted successfully' })
   } catch (error) {
-    console.error('❌ Error in DELETE endpoint')
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    )
+    console.error('[campaign-image] deleting failed:', error)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

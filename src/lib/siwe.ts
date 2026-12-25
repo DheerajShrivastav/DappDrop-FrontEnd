@@ -2,26 +2,26 @@ import 'server-only'
 
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto'
 import config from '@/app/config'
+import { openNonce, sealNonce } from './siwe-nonce'
 
 /**
- * SIWE (EIP-4361) server helpers — real Sign-In With Ethereum, replacing the homegrown
- * "Sign this message… Nonce: <timestamp>" scheme (FR-W3/W4, NFR-20).
+ * SIWE (EIP-4361) server helpers: Sign-In With Ethereum, the one way to sign in (FR-W3/W4,
+ * NFR-20).
  *
  * Design:
- * - Server-issued single-use nonce, stored in an httpOnly cookie (double-submit), cleared
- *   on consume. Stateless (no DB migration in P0); the httpOnly + sameSite=strict + short
- *   TTL + clear-on-consume gives single-use + CSRF resistance.
+ * - Server-issued nonce in an httpOnly, sameSite=strict cookie, signed with NEXTAUTH_SECRET and
+ *   carrying its own expiry (see siwe-nonce.ts), so verify accepts only a nonce this server
+ *   issued in the last 10 minutes. The cookie is cleared when the nonce is used. Stateless.
  * - Session is an HMAC-signed token (NEXTAUTH_SECRET) in an httpOnly cookie: one wallet ⇄
  *   one session. No plaintext key material, no external dep.
  *
- * TODO(P1): if multi-instance nonce replay or smart-account (ERC-1271) sign-in matters at
+ * TODO(P1): if a nonce shared across instances or smart-account (ERC-1271) sign-in matters at
  * beta, move the nonce to a shared store and verify via a viem public client
  * (verifySiweMessage) instead of EOA recoverMessageAddress in the verify route.
  */
 
 export const NONCE_COOKIE = 'siwe-nonce'
 export const SESSION_COOKIE = 'siwe-session'
-export const NONCE_TTL_SECONDS = 10 * 60 // 10 min to sign
 export const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60 // 7 days
 
 function secret(): string {
@@ -38,7 +38,9 @@ export {
   siweFailureReason,
   describeSiweDomain,
   SIWE_ERROR_WRONG_SITE,
+  SIWE_ERROR_CODE_EXPIRED,
 } from './siwe-domains'
+export { NONCE_TTL_SECONDS } from './siwe-nonce'
 
 /**
  * The site's OWN configured SIWE domain + origin (from NEXTAUTH_URL / NEXT_PUBLIC_BASE_URL), no
@@ -62,6 +64,13 @@ export function siweDomainAndUri(): { domain: string; uri: string } {
 export function generateNonce(): string {
   return randomBytes(16).toString('hex')
 }
+
+/** The signed value for the nonce cookie. */
+export const nonceCookieValue = (nonce: string): string => sealNonce(nonce, secret())
+
+/** The nonce in that cookie, or null unless we issued it in the last 10 minutes. */
+export const nonceFromCookie = (value: string | undefined): string | null =>
+  openNonce(value, secret())
 
 const b64url = (b: Buffer): string =>
   b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')

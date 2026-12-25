@@ -8,6 +8,7 @@
  */
 import { format } from 'date-fns'
 import type { Campaign } from '@/lib/types'
+import { cancelOutcome, rewardLock } from '@/lib/reward-lock'
 import { SETTLEMENT_FALLBACK_DELAY_MS, getCampaignStatus, shortDate, shortDateTime, type CampaignStatusInfo } from '@/lib/campaign-status'
 
 export type NeedsYou = {
@@ -15,6 +16,8 @@ export type NeedsYou = {
   detail: string
   /** The one button's verb. */
   action: string
+  /** The part of the campaign page the button leads to. */
+  hash?: string
 }
 
 export type HostNext = {
@@ -37,8 +40,10 @@ export function isFundedDraft(c: Campaign): boolean {
 
 export function hostNext(c: Campaign, s: CampaignStatusInfo = getCampaignStatus(c), now: Date = new Date()): HostNext {
   const t = now.getTime()
+  const nothingLocked = rewardLock(c.settlement) === 'none'
   switch (s.state) {
     case 'draft':
+      if (nothingLocked) return { next: 'Can’t open: no reward locked' }
       return {
         next: 'Open it',
         needsYou: {
@@ -49,18 +54,23 @@ export function hostNext(c: Campaign, s: CampaignStatusInfo = getCampaignStatus(
         },
       }
     case 'upcoming':
-      return { next: `Opens ${shortDateTime(c.startDate)}` }
+      return { next: `Opens ${shortDateTime(c.startDate)}${nothingLocked ? ' · no reward locked' : ''}` }
     case 'open':
-      return { next: 'Ends on schedule' }
+      return { next: nothingLocked ? 'Ends on schedule · no reward locked' : 'Ends on schedule' }
     case 'ended_unrecorded':
       return {
         next: 'Record the end',
         needsYou: {
-          detail: `It ended ${shortDate(c.endDate)}. Record the end on-chain (anyone can), then publish the reward list.`,
+          detail: `It ended ${shortDate(c.endDate)}. Record the end on-chain (anyone can), then ${nothingLocked ? 'close it: no reward is locked' : 'publish the reward list'}.`,
           action: 'Record the end',
         },
       }
     case 'ended_finalizing': {
+      if (nothingLocked)
+        return {
+          next: 'Close it · no reward locked',
+          needsYou: { detail: 'No reward is locked, so there’s nothing to pay out. You can close it.', action: 'Review and close' },
+        }
       const due = new Date(c.endDate.getTime() + SETTLEMENT_FALLBACK_DELAY_MS)
       return {
         next: 'Publish the list',
@@ -86,6 +96,7 @@ export function hostNext(c: Campaign, s: CampaignStatusInfo = getCampaignStatus(
       return { next: 'Close when ready' }
     case 'closed_claimable':
     case 'closed_no_claimants': {
+      if (nothingLocked) return { next: 'Nothing left to do' }
       const at = s.sweepEligibleAt
       if (at && t >= at.getTime()) {
         return {
@@ -95,15 +106,18 @@ export function hostNext(c: Campaign, s: CampaignStatusInfo = getCampaignStatus(
               s.state === 'closed_no_claimants'
                 ? 'Nobody qualified, and the 30 days are over. You can take the reward back.'
                 : 'The 30-day claim period is over. You can take back what wasn’t claimed.',
-            action: 'Reclaim',
+            action: 'Take back',
+            hash: '#take-back',
           },
         }
       }
       return { next: at ? `Reclaim from ${shortDate(at)}` : 'Claims run 30 days' }
     }
     case 'swept':
-    case 'cancelled':
       return { next: 'Nothing left to do' }
+    case 'cancelled':
+      // Whether the NFTs are already back is on the campaign page, which asks the chain.
+      return { next: cancelOutcome(c.settlement) === 'nfts_to_take_back' ? 'Take back the NFTs, if any are left' : 'Nothing left to do' }
   }
 }
 

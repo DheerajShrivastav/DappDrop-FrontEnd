@@ -48,7 +48,7 @@ export function FundReplica() {
       <ol className="mt-1 space-y-0.5 text-ink-2">
         <li>1 · Create the campaign and add its tasks</li>
         <li>2 · Set the reward token, approve EXAMPLE if needed, and fund the pool</li>
-        <li>3 · Sign a message to save the image and descriptions (no gas)</li>
+        <li>3 · Save the image, descriptions and task settings (no transaction)</li>
       </ol>
     </Frame>
   )

@@ -94,6 +94,17 @@ export function RewardListSection({ campaign, status, report }: { campaign: Camp
   }
 
   const n = allocation.entries.length
+  if (n === 0) {
+    return (
+      <section id="cp-list" aria-labelledby="cp-list-h">
+        {header}
+        <p className="border-b border-rule py-5 text-small text-ink">Nobody is on this list, so there’s nothing to claim from it.</p>
+        <p className="mt-[0.9rem] text-[0.8125rem] text-ink-2">
+          Something wrong with the list? {report}. The host sees it, and only the host can change the list.
+        </p>
+      </section>
+    )
+  }
   const amounts = new Set(allocation.entries.map((e) => e.amount))
   const fmt = (raw: string) => formatAmount(raw, allocation.decimals, allocation.symbol)
   const summary = isNFT
