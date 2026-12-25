@@ -64,7 +64,9 @@ export function ClaimPanel({
   else if (!proof || proof.status === 'not_allocated') {
     if (status.state === 'swept') return null
     view = { kind: 'not-on-list' }
-  } else if (claimedTx !== undefined || proof.status === 'claimed') view = { kind: 'claimed', amount: amount!, txHash: claimedTx }
+  } else if (claimedTx !== undefined || proof.status === 'claimed') 
+    // '0' = claimed from an earlier list we don't have: say so without an amount.
+    view = { kind: 'claimed', amount: proof.amount === '0' ? undefined : amount!, txHash: claimedTx }
   else if (proof.status === 'swept') view = { kind: 'swept', endedOn: status.sweepEligibleAt }
   else if (proof.status === 'pending_publish') view = { kind: 'waiting-list', tasksDone: true }
   else if (proof.status === 'dispute_window')

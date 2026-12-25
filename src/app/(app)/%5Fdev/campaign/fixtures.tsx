@@ -21,6 +21,7 @@ import { TaskVerificationForm } from '@/components/task-verification-form'
 import { CampaignAnalytics } from '@/components/campaign-analytics'
 import { DEPLOYMENT_CHAIN } from '@/lib/deployment-chain'
 import { paymentRequestFromTask } from '@/lib/payment-request'
+import { incompleteParticipantsMessage, nobodyQualifiedMessage } from '@/lib/reward-list-rules'
 
 const H = 60 * 60 * 1000
 const D = 24 * H
@@ -112,6 +113,10 @@ const done = (ids: string[], extra: Partial<Record<string, Partial<UserTask>>> =
 // ---------------------------------------------------------------------------------------------
 type Api = {
   list?: 'proposed' | 'published'
+  /** Laid over the example list: an empty one, wallets already paid, or outdated. */
+  listExtra?: Record<string, unknown>
+  /** What [Propose the list] answers (as the propose route's 422). An empty list is then accepted. */
+  proposeProblem?: { error: string; code: string; reason?: string; unverified?: string[] }
   reports?: boolean
   nft?: boolean
   /** #44: the accounts linked to the (pretend) signed-in wallet, by username; null = not linked. */
@@ -139,8 +144,10 @@ function allocation(status: 'PROPOSED' | 'PUBLISHED') {
     publishedAt: status === 'PUBLISHED' ? at(-18 * H).toISOString() : null,
     excludedForHumanity: [wallet(42)],
     entries,
+    ...API.listExtra,
   }
 }
+const EMPTY_LIST = { entries: [], totalAmount: '0', excludedForHumanity: [] }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
 function answer(path: string, init?: RequestInit): Response | null {
@@ -162,8 +169,13 @@ function answer(path: string, init?: RequestInit): Response | null {
   if (path === '/api/tasks/post-code') return API.postCode === false ? json({ error: 'Sign in first' }, 401) : json({ code: 'DD-EXAMPL' })
   if (!path.startsWith(`/api/campaigns/${ID}/`)) return null
   const rest = path.slice(`/api/campaigns/${ID}/`.length)
+  if (rest === 'allocations/propose' && API.proposeProblem) {
+    if (!JSON.parse(String(init?.body ?? '{}')).confirmEmpty) return json(API.proposeProblem, 422)
+    API = { ...API, list: 'proposed', listExtra: { ...EMPTY_LIST, version: 1, excludedForHumanity: API.proposeProblem.unverified ?? [] } }
+    return json({ success: true, allocation: allocation('PROPOSED') })
+  }
   if (rest.startsWith('allocations/latest'))
-    return API.list && !API.nft ? json({ allocation: allocation(API.list === 'published' ? 'PUBLISHED' : 'PROPOSED'), livePublishedVersion: API.list === 'published' ? 1 : null }) : json({ allocation: null })
+    return API.list && !API.nft ? json({ allocation: allocation(API.list === 'published' ? 'PUBLISHED' : 'PROPOSED'), livePublishedVersion: API.list === 'published' || API.listExtra?.alreadyPaid ? 1 : null }) : json({ allocation: null })
   if (rest.startsWith('nft-allocations/latest')) return json({ allocation: null })
   if (rest.startsWith('reports'))
     return json({
@@ -455,6 +467,50 @@ const FIXTURES: Record<string, Fixture> = {
   'h-close': { label: 'Host · claims open, close next', campaign: campaign({ participants: 38, settlement: CLAIMS }), connected: true, host: true, api: { list: 'published' } },
   'h-closed': { label: 'Host · closed, 30 days', campaign: campaign({ status: 'Closed', participants: 38, settlement: CLOSED }), connected: true, host: true, api: { list: 'published' } },
   'h-swept': { label: 'Host · swept', campaign: campaign({ status: 'Closed', participants: 38, settlement: SWEPT }), connected: true, host: true, api: { list: 'published' } },
+  'h-list-incomplete': {
+    label: 'Host · propose: participants not all read',
+    campaign: campaign({ participants: 1100, settlement: FINALIZING }),
+    connected: true,
+    host: true,
+    api: { proposeProblem: { error: incompleteParticipantsMessage(1000, 1100), code: 'INCOMPLETE' } },
+  },
+  'h-list-nobody': {
+    label: 'Host · propose: nobody finished',
+    campaign: campaign({ participants: 38, settlement: FINALIZING }),
+    connected: true,
+    host: true,
+    api: { proposeProblem: { error: nobodyQualifiedMessage('nobody_finished', 38, 0), code: 'NOBODY_QUALIFIED', reason: 'nobody_finished' } },
+  },
+  'h-list-unverified': {
+    label: 'Host · propose: finished, not verified as human',
+    campaign: campaign({ participants: 38, settlement: FINALIZING }),
+    connected: true,
+    host: true,
+    api: {
+      proposeProblem: {
+        error: nobodyQualifiedMessage('nobody_verified', 38, 3),
+        code: 'NOBODY_QUALIFIED',
+        reason: 'nobody_verified',
+        unverified: [wallet(42), wallet(43), wallet(44)],
+      },
+    },
+  },
+  'h-list-empty': { label: 'Host · empty list published', campaign: campaign({ participants: 38, settlement: REVIEW }), connected: true, host: true, api: { list: 'published', listExtra: EMPTY_LIST } },
+  'h-list-corrected': {
+    label: 'Host · corrected list, some already paid',
+    campaign: campaign({ participants: 38, settlement: CLAIMS }),
+    connected: true,
+    host: true,
+    api: { list: 'proposed', listExtra: { alreadyPaid: 3, excludedForHumanity: [] } },
+  },
+  'h-list-outdated': {
+    label: 'Host · corrected list, outdated by a claim',
+    campaign: campaign({ participants: 38, settlement: CLAIMS }),
+    connected: true,
+    host: true,
+    api: { list: 'proposed', listExtra: { alreadyPaid: 3, outdated: true, excludedForHumanity: [] } },
+  },
+  'p-list-empty': { label: 'Participant · empty list published', campaign: campaign({ participants: 38, settlement: REVIEW }), connected: true, joined: true, api: { list: 'published', listExtra: EMPTY_LIST }, claim: claimPanel({ kind: 'not-on-list' }) },
 }
 
 export function CampaignFixtures() {
