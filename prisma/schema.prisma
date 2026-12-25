@@ -45,6 +45,11 @@ model User {
   xHandleUpdatedAt DateTime?
 
   // Humanity Protocol verification.
+  // A wallet counts as human only when humanityVerified is true AND humanityIdHash is set
+  // (countsAsHuman in src/lib/humanity-person.ts). Never read humanityVerified on its own.
+  // humanityIdHash: SHA-256 of the person's Humanity id, never the id itself. @unique is the hard
+  // guarantee that one person has one verified wallet. It stays when humanityVerified turns false,
+  // so the wallet remains tied to the same person.
   // humanityVerified is the DURABLE status (docs/HUMANITY_GATING.md: "one OAuth, once per
   // wallet, ever") — the authoritative input to Merkle tree-build gating (src/lib/allocation.ts).
   // lastHumanityCheck is a freshness timestamp used ONLY by the TTL-bounded courtesy read
@@ -55,6 +60,7 @@ model User {
   // revocation flips humanityVerified=false so FUTURE tree builds exclude it (already-published
   // roots are immutable — accepted limitation, docs/HUMANITY_GATING.md).
   humanityVerified  Boolean   @default(false)
+  humanityIdHash    String?   @unique
   lastHumanityCheck DateTime?
   humanityRevokedAt DateTime?
 
