@@ -23,7 +23,7 @@ export function NotSaved({
   return (
     <section className="grid max-w-[44rem] gap-6" aria-label="Finish saving the campaign" data-not-saved>
       <p className="text-body text-ink-2">
-        Campaign <span className="font-mono text-ink">#{campaignId}</span> is created and funded, but this part of it wasn’t saved. You can open it once everything is saved.
+        Still missing from campaign <span className="font-mono text-ink">#{campaignId}</span>:
       </p>
       <ul className="border-y border-rule">
         {unsaved

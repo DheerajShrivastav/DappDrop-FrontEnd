@@ -75,9 +75,9 @@ export async function ensureSession(
   provider: BrowserProvider | null,
   address: string | null,
 ): Promise<void> {
-  if (!provider || !address) throw new SignInError('Connect your wallet, then try again.')
   const current = await getSession()
-  if (current?.toLowerCase() === address.toLowerCase()) return
+  if (current && current.toLowerCase() === address?.toLowerCase()) return
+  if (!provider || !address) throw new SignInError('Connect your wallet, then try again.')
   let signedIn: { address: string }
   try {
     signedIn = await signInWithEthereum(provider)

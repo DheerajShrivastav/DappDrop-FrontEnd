@@ -476,7 +476,6 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
       description: `Campaign ${campaignId} is funded and ready. Open it when you’re ready to go live.`,
     })
   const retrySave = async () => {
-    if (fixture) return
     setIsLoading(true)
     const notSaved = await save(unsaved)
     setIsLoading(false)
