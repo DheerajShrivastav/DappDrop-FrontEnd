@@ -159,7 +159,7 @@ Unlike traditional airdrop platforms plagued by bots and multi-account farming, 
 | **Wallet**      | RainbowKit (MetaMask, WalletConnect, Coinbase, etc.) |
 | **Indexing**    | The Graph (subgraph for campaign/participant queries) |
 | **Database**    | PostgreSQL (Neon) + Prisma ORM                       |
-| **Auth**        | NextAuth.js (Discord OAuth) + Wallet Signatures      |
+| **Auth**        | Signed wallet sessions + Discord OAuth               |
 | **Identity**    | Humanity Protocol React SDK                          |
 | **AI**          | Google Gemini (via Vercel AI SDK)                    |
 | **File Upload** | UploadThing                                          |
@@ -227,7 +227,7 @@ Open [http://localhost:3000](http://localhost:3000) — you'll need a wallet con
 | `GEMINI_API_KEY`                        | ✅       | [Google AI Studio](https://aistudio.google.com/app/apikey) API key      |
 | **Auth**                                |          |                                                                         |
 | `NEXTAUTH_URL`                          | ✅       | Base URL (`http://localhost:3000` locally)                              |
-| `NEXTAUTH_SECRET`                       | ✅       | Random secret for NextAuth session signing                              |
+| `NEXTAUTH_SECRET`                       | ✅       | Random secret that signs wallet sessions                                |
 | **Discord**                             |          |                                                                         |
 | `DISCORD_CLIENT_ID`                     | ⚙️       | Discord application client ID                                           |
 | `DISCORD_CLIENT_SECRET`                 | ⚙️       | Discord application secret                                              |
