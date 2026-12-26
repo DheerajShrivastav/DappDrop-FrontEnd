@@ -8,11 +8,13 @@ export type GenerationErrorCategory =
   | 'network'
   | 'config'
   | 'timeout'
+  | 'sign_in'
+  | 'daily_limit'
   | 'unknown'
 
 /**
- * Structured metadata that can survive server-action serialization.
- * Encoded as a JSON prefix in the error message.
+ * What the page is told when a draft fails. The server action RETURNS this: Next.js replaces the
+ * message of an error thrown by a server action in production, so a thrown one would never be read.
  */
 export interface CampaignGenerationErrorData {
   stage: GenerationStage
@@ -21,53 +23,13 @@ export interface CampaignGenerationErrorData {
   retryable: boolean
 }
 
-const ERROR_PREFIX = '[[CGE]]'
-
 export class CampaignGenerationError extends Error {
-  public readonly stage: GenerationStage
-  public readonly category: GenerationErrorCategory
-  public readonly userMessage: string
-  public readonly retryable: boolean
+  public readonly data: CampaignGenerationErrorData
 
-  constructor(opts: {
-    stage: GenerationStage
-    category: GenerationErrorCategory
-    userMessage: string
-    retryable: boolean
-    cause?: unknown
-  }) {
-    // Encode metadata into the message so it survives server-action serialization.
-    // Next.js strips custom properties from server action errors, leaving only .message.
-    const payload: CampaignGenerationErrorData = {
-      stage: opts.stage,
-      category: opts.category,
-      userMessage: opts.userMessage,
-      retryable: opts.retryable,
-    }
-    super(`${ERROR_PREFIX}${JSON.stringify(payload)}`)
+  constructor({ cause, ...data }: CampaignGenerationErrorData & { cause?: unknown }) {
+    super(data.userMessage, { cause })
     this.name = 'CampaignGenerationError'
-    this.stage = opts.stage
-    this.category = opts.category
-    this.userMessage = opts.userMessage
-    this.retryable = opts.retryable
-    this.cause = opts.cause
-  }
-}
-
-/**
- * Parse a CampaignGenerationError from a server-action error message.
- * Returns the structured data if present, or null if the error
- * is not a CampaignGenerationError.
- */
-export function parseCampaignGenerationError(
-  error: unknown,
-): CampaignGenerationErrorData | null {
-  const message = (error as any)?.message ?? String(error)
-  if (!message.startsWith(ERROR_PREFIX)) return null
-  try {
-    return JSON.parse(message.slice(ERROR_PREFIX.length))
-  } catch {
-    return null
+    this.data = data
   }
 }
 
@@ -79,6 +41,7 @@ export function wrapAIError(
   raw: unknown,
   stage: GenerationStage,
 ): CampaignGenerationError {
+  if (raw instanceof CampaignGenerationError) return raw
   const err = raw as any
   const message: string = err?.message ?? String(raw)
   const statusCode: number | undefined =

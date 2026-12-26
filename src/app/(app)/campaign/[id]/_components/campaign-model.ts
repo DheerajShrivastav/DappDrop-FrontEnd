@@ -35,7 +35,7 @@ export function dateRange(start: Date, end: Date): string {
   return `${format(start, 'd MMM yyyy')} – ${format(end, 'd MMM yyyy')}`
 }
 
-/** When a list campaign's reward list is due (end + 14 days; after that DappDrop may publish it). */
+/** When a list campaign's reward list is due (end + 14 days; after that the contract also lets DappDrop publish it). */
 export function listDueBy(campaign: Pick<CampaignStatusInput, 'endDate'>): Date {
   return addMilliseconds(new Date(campaign.endDate), SETTLEMENT_FALLBACK_DELAY_MS)
 }
@@ -227,8 +227,8 @@ export function hostPlan(
             : `${shortDateTime(end)}. Tasks are closed.`,
     list:
       s === 'overdue_fallback'
-        ? `The list was due by ${shortDate(due)}, so DappDrop can publish one for you. You can still publish it yourself; claims open 24 hours after.`
-        : `Propose the list, check it, then publish it. Claims open 24 hours after you publish. If there’s no list by ${shortDate(due)}, DappDrop can publish one for you; the 24 hours still apply.`,
+        ? `The list was due by ${shortDate(due)}. Publish it now: nobody can claim until it’s published, and claims open 24 hours after.`
+        : `Propose the list, check it, then publish it. Claims open 24 hours after you publish. Publish it by ${shortDate(due)}: nobody can claim until it’s published.`,
     review:
       s === 'allocations_published' && status.claimsOpenAt
         ? `The list is public. Claims open ${shortDateTime(status.claimsOpenAt)}. Your community can report a concern; you can publish a corrected list, and the 24 hours restart.`
@@ -281,7 +281,7 @@ export function hostPlan(
     open: `Nothing needs you until it ends on ${shortDate(end)}.`,
     ended_unrecorded: 'One thing needs you: record the end, so the results can follow.',
     ended_finalizing: `One thing needs you: publish the reward list by ${shortDate(due)}.`,
-    overdue_fallback: 'The reward list is overdue. Publish it now, or DappDrop can publish one for you.',
+    overdue_fallback: 'One thing needs you: the reward list is overdue. Publish it, so people can claim.',
     allocations_published: status.claimsOpenAt
       ? `The list is in its 24-hour review. Claims open ${shortDateTime(status.claimsOpenAt)}.`
       : 'The list is in its 24-hour review.',

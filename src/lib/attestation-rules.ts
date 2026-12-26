@@ -4,6 +4,7 @@
  * attestation-queue.ts do the work.
  */
 import { contractErrorName } from './contract-errors'
+import { limitFromEnv } from './daily-limit'
 
 /** On-chain `CampaignStorage.CampaignStatus`. */
 enum CampaignStatus {
@@ -70,14 +71,10 @@ export type SendLimits = { total: number; campaign: number; wallet: number }
 
 /** The limits from the environment. An unset or unreadable value means the default; 0 sends nothing. */
 export function sendLimitsFromEnv(env: Record<string, string | undefined>): SendLimits {
-  const read = (name: string, fallback: number) => {
-    const value = env[name]?.trim() ?? ''
-    return /^\d+$/.test(value) ? Number(value) : fallback
-  }
   return {
-    total: read('SUBMITTER_DAILY_LIMIT', 1000),
-    campaign: read('SUBMITTER_DAILY_LIMIT_PER_CAMPAIGN', 500),
-    wallet: read('SUBMITTER_DAILY_LIMIT_PER_WALLET', 50),
+    total: limitFromEnv(env, 'SUBMITTER_DAILY_LIMIT', 1000),
+    campaign: limitFromEnv(env, 'SUBMITTER_DAILY_LIMIT_PER_CAMPAIGN', 500),
+    wallet: limitFromEnv(env, 'SUBMITTER_DAILY_LIMIT_PER_WALLET', 50),
   }
 }
 

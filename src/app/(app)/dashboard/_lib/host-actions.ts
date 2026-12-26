@@ -75,7 +75,7 @@ export function hostNext(c: Campaign, s: CampaignStatusInfo = getCampaignStatus(
       return {
         next: 'Publish the list',
         needsYou: {
-          detail: `Publish the reward list by ${shortDate(due)}. After that, DappDrop can publish one for you.`,
+          detail: `Publish the reward list by ${shortDate(due)}. Nobody can claim until it’s published.`,
           action: 'Propose the list',
         },
       }
@@ -84,7 +84,7 @@ export function hostNext(c: Campaign, s: CampaignStatusInfo = getCampaignStatus(
       return {
         next: 'Publish the list (overdue)',
         needsYou: {
-          detail: 'The reward list is more than 14 days late, so DappDrop can publish it now. You still can too.',
+          detail: 'The campaign ended more than 14 days ago. Publish the reward list now, so people can claim.',
           action: 'Propose the list',
         },
       }
