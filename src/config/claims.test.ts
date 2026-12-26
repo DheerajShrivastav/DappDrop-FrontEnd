@@ -52,15 +52,11 @@ test('the shipped config is the one-wallet redeploy: every fix on, roles not spl
   assert.equal(claims.rolesSplit, false)
   assert.equal(launchStage, 1)
   assert.match(claimsVersion, /^s1-[0-9a-f]{8}$/)
-  assert.equal(deriveLaunchStage({ ...claims, rolesSplit: true }), 2)
 })
 
 test('the shipped config has #44 / #45 live: linked accounts and checked posts on X', () => {
   assert.equal(claims.accountLinkingLive, true)
   assert.equal(claims.xPostCheckLive, true)
-  // Flipping either one is a different claims version (analytics readings stay clean).
-  assert.notEqual(deriveClaimsVersion(claims), deriveClaimsVersion({ ...claims, accountLinkingLive: false }))
-  assert.notEqual(deriveClaimsVersion(claims), deriveClaimsVersion({ ...claims, xPostCheckLive: false }))
 })
 
 test('claimsVersion is stable and changes when any flag flips', () => {

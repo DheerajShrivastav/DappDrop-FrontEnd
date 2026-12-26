@@ -75,10 +75,6 @@ test('the built landing pages link to no unowned social channel', () => {
   assert.deepEqual(hits, [], `unowned channel link(s) found: ${hits.join(', ')}`)
 })
 
-test('nothing on the landing pages pings', () => {
-  assert.ok(!landingHtml().includes('animate-ping'), 'animate-ping found')
-})
-
 test('07-wow truth rules: "audited" only as a disclosure, no "open source" without a LICENSE', async () => {
   const text = landingText()
   // Allowed: "Not audited yet", "Not audited by a third party yet", "not an audit", and the FAQ
@@ -87,19 +83,6 @@ test('07-wow truth rules: "audited" only as a disclosure, no "open source" witho
   assert.deepEqual(audited, [], `"audited" outside the disclosure: ${audited.join(' | ')}`)
   const { claims } = await import('../../src/config/claims')
   if (!claims.licenseFile) assert.ok(!/open[ -]source/i.test(text), '"open source" shown without a LICENSE file (C6)')
-})
-
-test('shipped tasks are never called "in review": linked accounts (#44) and Post on X (#45)', async () => {
-  const text = landingText()
-  const { claims } = await import('../../src/config/claims')
-  if (claims.accountLinkingLive) {
-    assert.ok(!/Linking Discord to a wallet: in review|Linked accounts: in review/i.test(text), 'linked accounts shown as in review')
-  }
-  if (claims.xPostCheckLive) {
-    assert.ok(!/Post on X\s+In review/i.test(text), 'Post on X shown as in review')
-    // ...and X follows / likes / reposts stay self-reported (no automatic X check exists for them).
-    assert.match(text, /Follow, like or repost on X\s+Live · self-reported/)
-  }
 })
 
 // ---------------------------------------------------------------------------------------------

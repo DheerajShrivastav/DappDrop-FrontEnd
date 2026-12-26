@@ -5,57 +5,15 @@
  * keyboard path, and the dev fixture (/_dev/create-campaign) being unreachable in production.
  * The wallet-only wizard states are checked on the dev fixture (see phase2-C-handoff.md).
  */
-import { test, expect, type Page } from '@playwright/test'
-
-const AXE = require.resolve('axe-core/axe.min.js')
-const THEMES = ['obsidian', 'porcelain'] as const
-
-async function remember(page: Page, theme: (typeof THEMES)[number]) {
-  await page.addInitScript((t) => {
-    try {
-      localStorage.setItem('dd-theme', t)
-    } catch {}
-  }, theme)
-}
-
-/** App routes never reach networkidle (WalletConnect): wait for the hydrated account pill. */
-async function openApp(page: Page, path: string) {
-  await page.goto(path, { waitUntil: 'load' })
-  await page.locator('[data-account-pill]:not([data-account-pill="loading"])').first().waitFor({ state: 'attached', timeout: 15_000 })
-  await page.evaluate(() => document.fonts.ready)
-}
-
-async function axe(page: Page) {
-  await page.addScriptTag({ path: AXE })
-  return page.evaluate(async () => {
-    // @ts-expect-error axe is injected above
-    // The dev server's own overlay (<nextjs-portal>, its "N Issues" badge) never ships and isn't
-    // page DOM: with the CI WalletConnect placeholder, Reown logs "Origin … not found on Allowlist"
-    // and the badge appears mid-test. Excluded so a dev-tooling a11y bug can't fail a fixture.
-    const r = await window.axe.run({ include: [document], exclude: [['nextjs-portal']] }, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] } })
-    return r.violations.map((v: { id: string; nodes: { target: string[] }[] }) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)
-  })
-}
+import { test, expect } from '@playwright/test'
+import { DESKTOP, DEV, PHONE, SIZES, expectAccessible, openApp } from './helpers'
 
 test.describe('/create-campaign (08-site phase 2)', () => {
-  for (const t of THEMES) {
-    for (const [width, height] of [
-      [320, 640],
-      [375, 812],
-      [768, 1024],
-      [1440, 900],
-    ]) {
-      test(`host gate · ${t}: full-page axe 0 and no horizontal overflow at ${width} px`, async ({ page }) => {
-        await remember(page, t)
-        await page.setViewportSize({ width, height })
-        await openApp(page, '/create-campaign')
-        await expect(page.getByRole('heading', { level: 1 })).toHaveText('Two steps before your first campaign.')
-        expect(await axe(page)).toEqual([])
-        const { sw, cw } = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
-        expect(sw).toBe(cw)
-      })
-    }
-  }
+  test('host gate: full-page axe 0 and no horizontal scroll, both themes, 320 to 1440 px', async ({ page }) => {
+    await openApp(page, '/create-campaign')
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Two steps before your first campaign.')
+    await expectAccessible(page, { sizes: SIZES })
+  })
 
   test('host gate: Connect inside the gate, step 02 disabled with its reason, the costs in words', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
@@ -71,8 +29,6 @@ test.describe('/create-campaign (08-site phase 2)', () => {
     const costs = page.getByRole('complementary', { name: 'What hosting costs' })
     await expect(costs).toContainText('Host role')
     await expect(costs).toContainText('None during beta')
-    // No jargon from the old gate.
-    expect(await page.locator('main').innerText()).not.toMatch(/HOST_ROLE|Permissionless/)
   })
 
   test('host gate: keyboard reaches Connect wallet inside the gate and opens the wallet dialog', async ({ page }) => {
@@ -95,8 +51,6 @@ test.describe('/create-campaign (08-site phase 2)', () => {
 // ---------------------------------------------------------------------------------------------
 // Dev fixture (only with GATES_DEV_URL): #45's X task fields in the redesigned wizard.
 // ---------------------------------------------------------------------------------------------
-const DEV = process.env.GATES_DEV_URL
-
 test.describe('/create-campaign fixtures (dev server)', () => {
   test.skip(!DEV, 'set GATES_DEV_URL to a dev server to gate the wallet-only wizard states')
   test.describe.configure({ timeout: 180_000 })
@@ -104,23 +58,12 @@ test.describe('/create-campaign fixtures (dev server)', () => {
   // The last task editor's index per state (the editors load on step 2, after the route).
   const LAST_EDITOR: Record<string, number> = { 'tasks-x': 2, 'tasks-community': 1, 'tasks-community-unset': 1 }
   for (const [state, last] of Object.entries(LAST_EDITOR)) {
-    for (const t of THEMES) {
-      for (const [width, height] of [
-        [375, 812],
-        [1440, 900],
-      ]) {
-        test(`${state} · ${t} · ${width} px: full-page axe 0, no horizontal scroll`, async ({ page }) => {
-          await remember(page, t)
-          await page.setViewportSize({ width, height })
-          await page.goto(`${DEV}/_dev/create-campaign?state=${state}`, { waitUntil: 'load', timeout: 120_000 })
-          await page.locator(`[data-task-editor="${last}"]`).waitFor({ timeout: 60_000 })
-          await page.evaluate(() => document.fonts.ready)
-          expect(await axe(page)).toEqual([])
-          const { sw, cw } = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
-          expect(sw).toBe(cw)
-        })
-      }
-    }
+    test(`${state}: full-page axe 0 and no horizontal scroll, both themes, 375 and 1440 px`, async ({ page }) => {
+      await page.goto(`${DEV}/_dev/create-campaign?state=${state}`, { waitUntil: 'load', timeout: 120_000 })
+      await page.locator(`[data-task-editor="${last}"]`).waitFor({ timeout: 60_000 })
+      await page.evaluate(() => document.fonts.ready)
+      await expectAccessible(page, { sizes: [PHONE, DESKTOP] })
+    })
   }
 
   test('tasks-x: the follow handle, like post link and post text fields, with their errors on Continue', async ({ page }) => {

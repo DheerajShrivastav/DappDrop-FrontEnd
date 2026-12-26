@@ -1,0 +1,17 @@
+# Node and the locked packages. node_modules is cached whole: npm ci alone takes 45 s, and three
+# jobs need it. The key has the Prisma schema too, because npm ci generates the client from it.
+name: Set up
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    - id: modules
+      uses: actions/cache@v4
+      with:
+        path: node_modules
+        key: modules-${{ runner.os }}-node22-${{ hashFiles('package-lock.json', 'prisma/schema.prisma') }}
+    - if: steps.modules.outputs.cache-hit != 'true'
+      shell: bash
+      run: npm ci

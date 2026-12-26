@@ -1,11 +1,11 @@
 import { expect, test } from '@playwright/test'
+import { DEV } from './helpers'
 
 /**
  * What the pages say about the locked reward, and "Take back what's left", on the dev fixtures
  * (GATES_DEV_URL points at a dev server). The rules themselves are unit-tested in
  * src/lib/reward-lock.test.ts and src/lib/take-back.test.ts.
  */
-const DEV = process.env.GATES_DEV_URL
 
 test.describe('locked reward and take back (dev server)', () => {
   test.skip(!DEV, 'set GATES_DEV_URL to a dev server to gate the wallet-only states')

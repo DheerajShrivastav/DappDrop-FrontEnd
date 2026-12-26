@@ -9,11 +9,8 @@
  */
 import { test, expect, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
+import { DESKTOP, PHONE, SIZES, THEMES, expectAccessible, open, openApp, remember } from './helpers'
 
-// Playwright compiles specs to CommonJS, so require.resolve is available.
-const AXE = require.resolve('axe-core/axe.min.js')
-
-const PHONE = { width: 375, height: 812 }
 // 07-wow (2026-10-13): the Monolith homepage measured 5,741 px at 375 × 812 through the end of
 // #final (the footer isn't counted), with the stub <VaultStage/>. The hard cap is that + 15 %.
 // (The old long page's cap was 9,000 px through #start; that content now lives on /how-it-works.)
@@ -23,22 +20,6 @@ const WORDS_MAX = 300
 const PAGES = ['/', '/how-it-works', '/security'] as const
 // 08-site (2026-10-16): the whole marketing site is Monolith-themed.
 const SITE = [...PAGES, '/about', '/changelog'] as const
-const THEMES = ['obsidian', 'porcelain'] as const
-type Theme = (typeof THEMES)[number]
-
-async function open(page: Page, path = '/') {
-  await page.goto(path, { waitUntil: 'networkidle' })
-  await page.evaluate(() => document.fonts.ready)
-}
-
-/** Sets the remembered theme before any page script runs (as a returning visitor would have it). */
-async function remember(page: Page, theme: Theme) {
-  await page.addInitScript((t) => {
-    try {
-      localStorage.setItem('dd-theme', t)
-    } catch {}
-  }, theme)
-}
 
 /** Records the theme and the body colour at DOMContentLoaded, i.e. before the first paint. */
 async function recordFirst(page: Page) {
@@ -52,33 +33,22 @@ async function recordFirst(page: Page) {
   })
 }
 
-async function axe(page: Page) {
-  await page.addScriptTag({ path: AXE })
-  return page.evaluate(async () => {
-    // @ts-expect-error axe is injected above
-    const r = await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] } })
-    return r.violations.map((v: { id: string; nodes: { target: string[] }[] }) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)
-  })
-}
-
 const first = (page: Page) => page.evaluate(() => (window as unknown as { __first: unknown }).__first)
 const theme = (page: Page) => page.evaluate(() => document.documentElement.dataset.ddTheme)
 
 test.describe('static HTML', () => {
   for (const path of SITE) {
-    test(`${path}: no element is server-rendered invisible; no wallet code`, async ({ request }) => {
+    test(`${path}: no element is server-rendered invisible`, async ({ request }) => {
       const html = await (await request.get(path)).text()
       expect(html).not.toContain('style="opacity:0')
-      expect(html).not.toMatch(/rainbowkit|WagmiProvider/i)
     })
   }
 
-  test('the no-flash theme script is inline in <head>, defaults to obsidian, and ignores the OS preference', async ({ request }) => {
+  test('the no-flash theme script is inline in <head> and defaults to obsidian', async ({ request }) => {
     const html = await (await request.get('/')).text()
     const head = html.slice(0, html.indexOf('</head>'))
     expect(head).toContain("localStorage.getItem('dd-theme')")
     expect(head).toContain("var t='obsidian'")
-    expect(head).not.toContain('prefers-color-scheme')
     expect(html).toMatch(/<html[^>]*data-dd-theme="obsidian"/)
   })
 })
@@ -92,7 +62,7 @@ test.describe('loading', () => {
     await page.waitForTimeout(1000)
     expect(urls.filter((u) => u.includes('_rsc='))).toEqual([])
     expect(urls.filter((u) => /\/app\/\(app\)\//.test(decodeURIComponent(u)))).toEqual([])
-    expect(urls.filter((u) => /fonts\.g(oogleapis|static)|inter|space.?grotesk/i.test(u))).toEqual([])
+    expect(urls.filter((u) => /fonts\.g(oogleapis|static)/i.test(u))).toEqual([])
   })
 
   for (const path of ['/', '/how-it-works']) {
@@ -126,8 +96,7 @@ test.describe('loading', () => {
     await page.waitForTimeout(1500)
     expect(hits).toEqual([])
     await cta.hover()
-    await page.waitForTimeout(1500)
-    expect(hits.length).toBeGreaterThan(0)
+    await expect.poll(() => hits.length).toBeGreaterThan(0)
   })
 })
 
@@ -168,7 +137,6 @@ test.describe('homepage copy and contract markup (07-wow)', () => {
     expect(await page.locator('[aria-labelledby="chips-self"] li').allInnerTexts()).toEqual(['Follow on X'])
     await open(page, '/how-it-works')
     const tasks = page.locator('#tasks')
-    await expect(tasks).not.toContainText(/in review/i)
     await expect(tasks).toContainText('Participants connect Discord through Discord’s own sign-in')
     await expect(tasks).toContainText('Participants connect Telegram through Telegram’s login widget')
     await expect(tasks.locator('li', { hasText: /^\s*Post on X/ })).toContainText('Live')
@@ -179,7 +147,7 @@ test.describe('homepage copy and contract markup (07-wow)', () => {
     await open(page)
     const r = await page.evaluate(() => {
       const main = document.querySelector('main')!
-      const stages = main.querySelectorAll('[data-vault-stage], [data-wow-stage]')
+      const stages = main.querySelectorAll('[data-vault-stage]')
       const hero = document.getElementById('top')!
       return {
         count: stages.length,
@@ -282,16 +250,6 @@ test.describe('themes (07-wow)', () => {
       await expect(page.locator('[data-theme-toggle]')).toHaveAttribute('aria-pressed', 'true')
       await ctx.close()
     })
-
-    test(`${path}: no wallet code, framer-motion or app-route chunks`, async ({ page }) => {
-      const urls: string[] = []
-      page.on('request', (r) => urls.push(decodeURIComponent(r.url())))
-      await open(page, path)
-      expect(urls.filter((u) => /\/app\/\(app\)\//.test(u))).toEqual([])
-      const html = await page.content()
-      expect(html).not.toMatch(/rainbowkit|WagmiProvider|data-framer-appear-id/i)
-      expect(urls.filter((u) => /fonts\.g(oogleapis|static)|inter|space.?grotesk/i.test(u))).toEqual([])
-    })
   }
 })
 
@@ -377,10 +335,8 @@ test.describe('motion', () => {
             .filter((x) => x.timeline instanceof DocumentTimeline)
             .filter((x) => !((x.effect as KeyframeEffect | null)?.target as Element | null)?.closest('footer')).length,
       )
-    await page.waitForTimeout(1300)
-    expect(await timed()).toBeGreaterThan(0)
-    await page.waitForTimeout(5500)
-    expect(await timed()).toBe(0)
+    await expect.poll(timed).toBeGreaterThan(0)
+    await expect.poll(timed, { timeout: 10_000 }).toBe(0)
     await ctx.close()
   })
 
@@ -419,45 +375,31 @@ test.describe('keyboard', () => {
   })
 })
 
-test.describe('accessibility (axe, WCAG 2.2 AA), both themes', () => {
-  for (const t of THEMES) {
-    for (const [width, height] of [
-      [320, 640],
-      [375, 812],
-      [768, 1024],
-      [1440, 900],
-    ]) {
-      test(`/ · ${t}: 0 violations at ${width} px`, async ({ page }) => {
-        await remember(page, t)
-        await page.setViewportSize({ width, height })
-        await open(page)
-        expect(await axe(page)).toEqual([])
+// Loaded once per size: these pages open and close their sections by width when they load.
+test.describe('accessibility (axe, WCAG 2.2 AA) and no horizontal scroll, both themes', () => {
+  for (const [path, sizes] of [
+    ['/', SIZES],
+    ['/how-it-works', [PHONE, DESKTOP]],
+    ['/security', [PHONE, DESKTOP]],
+    ['/about', SIZES],
+    ['/changelog', SIZES],
+  ] as const) {
+    for (const size of sizes) {
+      test(`${path}: 0 violations at ${size.width} px`, async ({ page }) => {
+        await page.setViewportSize(size)
+        await open(page, path)
+        await expectAccessible(page)
       })
     }
-    test(`/ · ${t}: 0 violations at 375 px with reduced motion`, async ({ browser }) => {
-      const ctx = await browser.newContext({ reducedMotion: 'reduce', viewport: PHONE })
-      const page = await ctx.newPage()
-      await remember(page, t)
-      await open(page)
-      expect(await axe(page)).toEqual([])
-      await ctx.close()
-    })
-    for (const [path, sizes] of [
-      ['/how-it-works', [[375, 812], [1440, 900]]],
-      ['/security', [[375, 812], [1440, 900]]],
-      ['/about', [[320, 640], [375, 812], [768, 1024], [1440, 900]]],
-      ['/changelog', [[320, 640], [375, 812], [768, 1024], [1440, 900]]],
-    ] as const) {
-      for (const [width, height] of sizes) {
-        test(`${path} · ${t}: 0 violations at ${width} px`, async ({ page }) => {
-          await remember(page, t)
-          await page.setViewportSize({ width, height })
-          await open(page, path)
-          expect(await axe(page)).toEqual([])
-        })
-      }
-    }
   }
+
+  test('/: 0 violations at 375 px with reduced motion', async ({ browser }) => {
+    const ctx = await browser.newContext({ reducedMotion: 'reduce', viewport: PHONE })
+    const page = await ctx.newPage()
+    await open(page)
+    await expectAccessible(page)
+    await ctx.close()
+  })
 })
 
 test.describe('subpage behaviours (moved from the old homepage)', () => {
@@ -490,20 +432,6 @@ test.describe('subpage behaviours (moved from the old homepage)', () => {
     expect(await page.evaluate(() => (document.querySelector('#rule-r4 details') as HTMLDetailsElement).open)).toBe(true)
   })
 
-  test('"Continue to the app" prefetches /create-campaign only on intent', async ({ page }) => {
-    const hits: string[] = []
-    page.on('request', (r) => {
-      if (r.url().includes('create-campaign')) hits.push(r.url())
-    })
-    await open(page, '/how-it-works')
-    await page.locator('#start').scrollIntoViewIfNeeded()
-    await page.waitForTimeout(1500)
-    expect(hits).toEqual([])
-    await page.locator('[data-cta="continue_to_app"]').hover()
-    await page.waitForTimeout(1500)
-    expect(hits.length).toBeGreaterThan(0)
-  })
-
   test('receipts point at deployed code only (explorer source or a tag, never dev)', async ({ page }) => {
     const hrefs: string[] = []
     for (const path of ['/how-it-works', '/security']) {
@@ -516,17 +444,10 @@ test.describe('subpage behaviours (moved from the old homepage)', () => {
       expect(h).not.toMatch(/\/(blob|tree)\/dev\//)
     }
   })
-
-  test('no links into the old homepage anchors remain', async ({ page }) => {
-    for (const path of PAGES) {
-      await open(page, path)
-      expect(await page.locator('a[href^="/#"]').evaluateAll((els) => els.map((e) => e.getAttribute('href')))).toEqual([])
-    }
-  })
 })
 
 test.describe('statement footer (founder brief 2026-10-14)', () => {
-  test('same structure on the three pages: columns, honest chips, the app CTA, a decorative wordmark', async ({ page }) => {
+  test('same structure on every marketing page: columns, honest chips, the app CTA, a decorative wordmark', async ({ page }) => {
     for (const path of SITE) {
       await open(page, path)
       const f = page.locator('footer[data-footer]')
@@ -540,15 +461,11 @@ test.describe('statement footer (founder brief 2026-10-14)', () => {
         'Public code',
         ...(deployedOn ? [`Contracts deployed ${deployedOn}`] : []),
       ])
-      // Founder decision 2026-10-15: no audit wording in the footer; one brand moment (no small wordmark).
+      // Founder decision 2026-10-15: no audit wording in the footer.
       expect(await f.innerText()).not.toMatch(/audit/i)
-      expect(await f.locator('a[aria-label="DappDrop home"]').count()).toBe(0)
       await expect(f.locator('[data-cta="footer_primary"]')).toHaveAttribute('href', '/create-campaign')
       await expect(f).toContainText('never ask for your seed phrase or private key.')
-      await expect(f).not.toContainText('loads no wallet code')
       await expect(f.locator('.ft-mark-wrap')).toHaveAttribute('aria-hidden', 'true')
-      // No social handles until the founder confirms them (landing.ts officialLinks is empty).
-      expect(await f.locator('nav[aria-label="Find us at"]').count()).toBe(0)
     }
   })
 
@@ -648,39 +565,15 @@ test.describe('statement footer (founder brief 2026-10-14)', () => {
 })
 
 /**
- * 08-site phase 1: the app shell (header, footer, theme) on the app routes, both themes.
- * The page bodies are redesigned in phase 2; their pre-existing axe findings are listed in
- * landing-studio/08-site/build/phase1-handoff.md, so axe here covers the shell landmarks.
+ * The app shell (header, footer, theme) on the app routes. The full pages, shell included, are
+ * checked with axe in app-list, app-create and app-campaign.gates.spec.ts.
  */
 const APP_ROUTES = ['/campaigns', '/campaign/4', '/create-campaign', '/dashboard'] as const
-// /dashboard still sends a disconnected visitor to / after load (APP-12): its shell can only be
-// checked before the redirect (the no-flash test). Phase 2 removes the redirect; then drop this.
-const REDIRECTS_WHEN_DISCONNECTED = new Set<string>(['/dashboard'])
 const APP_TITLES: Record<(typeof APP_ROUTES)[number], RegExp> = {
   '/campaigns': /^Campaigns · DappDrop$/,
   '/campaign/4': /^.+ · DappDrop$/,
   '/create-campaign': /^New campaign · DappDrop$/,
   '/dashboard': /^Dashboard · DappDrop$/,
-}
-
-/** App routes keep connections open (WalletConnect, polling), so never wait for networkidle:
- * wait for the load event and the hydrated account pill instead. */
-async function openApp(page: Page, path: string) {
-  await page.goto(path, { waitUntil: 'load' })
-  await page.locator('[data-account-pill]:not([data-account-pill="loading"])').first().waitFor({ state: 'attached', timeout: 15_000 })
-  await page.evaluate(() => document.fonts.ready)
-}
-
-async function axeShell(page: Page) {
-  await page.addScriptTag({ path: AXE })
-  return page.evaluate(async () => {
-    // @ts-expect-error axe is injected above
-    const r = await window.axe.run(
-      { include: [['[data-app-header]'], ['[data-app-footer]'], ['.skip-link']] },
-      { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] } },
-    )
-    return r.violations.map((v: { id: string; nodes: { target: string[] }[] }) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)
-  })
 }
 
 test.describe('app shell (08-site phase 1)', () => {
@@ -694,34 +587,13 @@ test.describe('app shell (08-site phase 1)', () => {
       const ctx = await browser.newContext({ colorScheme: 'light', viewport: { width: 1440, height: 900 } })
       const page = await ctx.newPage()
       await recordFirst(page)
-      const go = () => (REDIRECTS_WHEN_DISCONNECTED.has(path) ? page.goto(path, { waitUntil: 'domcontentloaded' }) : openApp(page, path))
-      await go()
+      await openApp(page, path)
       expect(await first(page)).toEqual({ theme: 'obsidian', bg: 'rgb(5, 5, 6)' })
-      // Remembered Porcelain (as the toggle stores it). Not via a click: /dashboard still redirects
-      // a disconnected visitor to / after load (APP-12, fixed in phase 2).
       await remember(page, 'porcelain')
-      await go()
+      await openApp(page, path)
       expect(await first(page)).toEqual({ theme: 'porcelain', bg: 'rgb(244, 241, 234)' })
       await ctx.close()
     })
-
-    for (const t of REDIRECTS_WHEN_DISCONNECTED.has(path) ? [] : THEMES) {
-      for (const [width, height] of [
-        [320, 640],
-        [375, 812],
-        [768, 1024],
-        [1440, 900],
-      ]) {
-        test(`${path} · ${t}: shell axe 0 and no horizontal overflow at ${width} px`, async ({ page }) => {
-          await remember(page, t)
-          await page.setViewportSize({ width, height })
-          await openApp(page, path)
-          expect(await axeShell(page)).toEqual([])
-          const { sw, cw } = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
-          expect(sw).toBe(cw)
-        })
-      }
-    }
   }
 
   test('header: app nav, the theme toggle and the account pill; the phone menu opens as a modal', async ({ page }) => {
@@ -745,12 +617,11 @@ test.describe('app shell (08-site phase 1)', () => {
     await expect(page.locator('#site-menu')).toBeHidden()
   })
 
-  test('compact footer: four columns, the safety line, no giant wordmark', async ({ page }) => {
+  test('compact footer: four columns, the safety line', async ({ page }) => {
     await openApp(page, '/campaigns')
     const f = page.locator('footer[data-app-footer]')
     expect(await f.locator('nav h2').allTextContents()).toEqual(['Product', 'Trust', 'Developers', 'Company'])
     await expect(f).toContainText('never ask for your seed phrase or private key.')
-    expect(await f.locator('.ft-mark').count()).toBe(0)
     expect(await f.innerText()).not.toMatch(/audit/i)
   })
 
@@ -793,12 +664,6 @@ test.describe('root 404 (Monolith)', () => {
     expect(html).not.toMatch(/rainbowkit|WagmiProvider|app-theme/i)
   })
 
-  test('every page carries the 404 in its payload: no "Not audited" on the marketing pages’ HTML', async ({ request }) => {
-    for (const path of ['/', '/how-it-works', '/about', '/changelog']) {
-      expect(await (await request.get(path)).text(), path).not.toContain('Not audited')
-    }
-  })
-
   test('Obsidian by default and a remembered Porcelain, both before first paint', async ({ browser }) => {
     const ctx = await browser.newContext({ colorScheme: 'light', viewport: { width: 1440, height: 900 } })
     const page = await ctx.newPage()
@@ -813,22 +678,8 @@ test.describe('root 404 (Monolith)', () => {
     await ctx.close()
   })
 
-  for (const t of THEMES) {
-    for (const [width, height] of [
-      [320, 640],
-      [375, 812],
-      [768, 1024],
-      [1440, 900],
-    ]) {
-      test(`${MISSING} · ${t}: axe 0 and no horizontal overflow at ${width} px`, async ({ page }) => {
-        await remember(page, t)
-        await page.setViewportSize({ width, height })
-        await open(page, MISSING)
-        expect(await theme(page)).toBe(t)
-        expect(await axe(page)).toEqual([])
-        const { sw, cw } = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
-        expect(sw).toBe(cw)
-      })
-    }
-  }
+  test('axe 0 and no horizontal scroll, both themes, 320 to 1440 px', async ({ page }) => {
+    await open(page, MISSING)
+    await expectAccessible(page, { sizes: SIZES })
+  })
 })

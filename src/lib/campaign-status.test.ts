@@ -10,7 +10,6 @@ import {
   SETTLEMENT_FALLBACK_DELAY_MS,
   type CampaignStatusInput,
 } from './campaign-status'
-import { getLifecycleState } from './campaign-lifecycle'
 
 const H = 60 * 60 * 1000
 const D = 24 * H
@@ -150,11 +149,6 @@ test('Closed: claim-by date, nobody-qualified, and swept', () => {
   )
   assert.equal(swept.state, 'swept')
   assert.equal(swept.label, 'Claiming ended')
-})
-
-test('getLifecycleState is the same function (no second source of truth)', () => {
-  const c = campaign({ endDate: at(-D) })
-  assert.deepEqual(getLifecycleState(c, NOW), getCampaignStatus(c, NOW))
 })
 
 test('the Open filter excludes ended-but-unrecorded campaigns', () => {

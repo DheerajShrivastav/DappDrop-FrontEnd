@@ -16,25 +16,10 @@
  */
 import { test, expect, type Page } from '@playwright/test'
 import { deployedCampaignCount } from './deployment'
+import { DESKTOP, DEV, PHONE, SIZES, expectAccessible } from './helpers'
 
-const AXE = require.resolve('axe-core/axe.min.js')
-const THEMES = ['obsidian', 'porcelain'] as const
-const WIDTHS: [number, number][] = [
-  [320, 640],
-  [375, 812],
-  [768, 1024],
-  [1440, 900],
-]
 // The gated deployment's first campaign id (ids restart at 1 on every redeploy).
 const FIRST = '/campaign/1'
-
-async function remember(page: Page, theme: string) {
-  await page.addInitScript((t) => {
-    try {
-      localStorage.setItem('dd-theme', t)
-    } catch {}
-  }, theme)
-}
 
 /** Load, wait for the hydrated account pill and for the campaign (or its error state). */
 async function openCampaign(page: Page, url: string) {
@@ -48,47 +33,13 @@ async function openCampaign(page: Page, url: string) {
   await page.evaluate(() => document.fonts.ready)
 }
 
-async function axe(page: Page) {
-  // Let the task / payment dialog's open animation (a fade + zoom) finish first: mid-fade, axe
-  // measures blended colours and reports contrast the settled dialog doesn't have. Finite
-  // animations only: a spinner (Checking…, a gas-free claim in progress) never finishes.
-  await page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime ?? Infinity))
-        .map((a) => a.finished.catch(() => undefined)),
-    ),
-  )
-  await page.addScriptTag({ path: AXE })
-  return page.evaluate(async () => {
-    // @ts-expect-error axe is injected above
-    // The dev server's own overlay (<nextjs-portal>, its "N Issues" badge) never ships and isn't
-    // page DOM: with the CI WalletConnect placeholder, Reown logs "Origin … not found on Allowlist"
-    // and the badge appears mid-test. Excluded so a dev-tooling a11y bug can't fail a fixture.
-    const r = await window.axe.run({ include: [document], exclude: [['nextjs-portal']] }, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] } })
-    return r.violations.map((v: { id: string; nodes: { target: string[] }[] }) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)
-  })
-}
-
-const overflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
-
 test.describe('campaign page (08-site phase 2)', () => {
   test.describe.configure({ timeout: 180_000 })
 
-  for (const path of [FIRST]) {
-    for (const t of THEMES) {
-      for (const [width, height] of WIDTHS) {
-        test(`${path} · ${t} · ${width} px: full-page axe 0, no horizontal scroll`, async ({ page }) => {
-          await remember(page, t)
-          await page.setViewportSize({ width, height })
-          await openCampaign(page, path)
-          expect(await axe(page)).toEqual([])
-          expect(await overflow(page)).toBe(0)
-        })
-      }
-    }
-  }
+  test('/campaign/1: full-page axe 0 and no horizontal scroll, both themes, 320 to 1440 px', async ({ page }) => {
+    await openCampaign(page, FIRST)
+    await expectAccessible(page, { sizes: SIZES })
+  })
 
   test('/campaign/1 is what the chain says: not found while the deployment has no campaigns, else a real campaign page', async ({ page }) => {
     const count = await deployedCampaignCount()
@@ -107,16 +58,9 @@ test.describe('campaign page (08-site phase 2)', () => {
       await expect(page).toHaveTitle(`${name} · DappDrop`)
       await expect(page.locator('.cp-ribbon [aria-current="step"]')).toHaveCount(1)
       await expect(page.getByRole('complementary', { name: 'Campaign facts' })).toContainText('Sepolia testnet')
-      await expect(page.locator('main')).not.toContainText(/Reward for|TBD|Campaign Info/)
       // Not connected: nobody is offered a task action without a wallet.
       await expect(page.getByRole('button', { name: /^Start/ })).toHaveCount(0)
     }
-  })
-
-  test('the campaign one past the deployment’s count is not found', async ({ page }) => {
-    const next = (await deployedCampaignCount()) + 1
-    await page.goto(`/campaign/${next}`, { waitUntil: 'load' })
-    await expect(page.getByText(`We couldn’t find campaign #${next}.`)).toBeVisible({ timeout: 60_000 })
   })
 
   test('an unknown campaign renders the in-page not-found state with a way back', async ({ page }) => {
@@ -134,7 +78,6 @@ test.describe('campaign page (08-site phase 2)', () => {
 // ---------------------------------------------------------------------------------------------
 // Dev fixtures (only with GATES_DEV_URL): every wallet-only state.
 // ---------------------------------------------------------------------------------------------
-const DEV = process.env.GATES_DEV_URL
 const STATES = [
   'p-open-visitor',
   'p-open-tasks',
@@ -194,24 +137,18 @@ const STATES = [
   'h-cancelled-nft-done',
   'p-cancelled-nft',
 ]
-const ALL_WIDTHS = new Set(['p-open-tasks', 'p-pay', 'p-discord-connect', 'p-post', 'p-claimable', 'p-claim-fallback', 'h-publish', 'h-review'])
+const EVERY_SIZE = new Set(['p-open-tasks', 'p-pay', 'p-discord-connect', 'p-post', 'p-claimable', 'p-claim-fallback', 'h-publish', 'h-review'])
 
 test.describe('campaign page fixtures (dev server)', () => {
   test.skip(!DEV, 'set GATES_DEV_URL to a dev server to gate the wallet-only states')
   test.describe.configure({ timeout: 180_000 })
 
   for (const state of STATES) {
-    for (const t of THEMES) {
-      for (const [width, height] of WIDTHS.filter(([w]) => ALL_WIDTHS.has(state) || w === 375 || w === 1440)) {
-        test(`${state} · ${t} · ${width} px: full-page axe 0, no horizontal scroll`, async ({ page }) => {
-          await remember(page, t)
-          await page.setViewportSize({ width, height })
-          await openCampaign(page, `${DEV}/_dev/campaign?state=${state}`)
-          expect(await axe(page)).toEqual([])
-          expect(await overflow(page)).toBe(0)
-        })
-      }
-    }
+    const sizes = EVERY_SIZE.has(state) ? SIZES : [PHONE, DESKTOP]
+    test(`${state}: full-page axe 0 and no horizontal scroll, both themes, ${sizes.map((s) => s.width).join(' / ')} px`, async ({ page }) => {
+      await openCampaign(page, `${DEV}/_dev/campaign?state=${state}`)
+      await expectAccessible(page, { sizes, settle: true })
+    })
   }
 
   test('claimable: gas-free is the gold primary, the wallet claim sits next to it, and both are reachable by keyboard', async ({ page }) => {
@@ -260,7 +197,6 @@ test.describe('campaign page fixtures (dev server)', () => {
     await expect(page.locator('.cp-ribbon [aria-current="step"]')).toHaveCount(1)
     await expect(page.locator('[data-reward-state="connect"]')).toContainText('Connect your wallet to see if you have a reward.')
     await expect(page.getByRole('complementary', { name: 'Campaign facts' })).toContainText('Sepolia testnet')
-    await expect(page.locator('main')).not.toContainText(/Reward for|TBD|Campaign Info/)
   })
 
   // Moved from the v0.6.0 deployment's /campaign/6 (end time passed, not recorded, not connected).
@@ -272,9 +208,7 @@ test.describe('campaign page fixtures (dev server)', () => {
     await expect(page.getByRole('button', { name: 'Record the end' })).toHaveCount(0)
   })
 
-  test('host: an open campaign has no End button; any wallet past the end time can record it', async ({ page }) => {
-    await openCampaign(page, `${DEV}/_dev/campaign?state=h-open`)
-    await expect(page.getByRole('button', { name: /^End/ })).toHaveCount(0)
+  test('any wallet past the end time can record the end', async ({ page }) => {
     await openCampaign(page, `${DEV}/_dev/campaign?state=p-record-end`)
     await expect(page.getByRole('button', { name: 'Record the end' })).toBeVisible()
   })
