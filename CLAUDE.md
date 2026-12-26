@@ -116,6 +116,7 @@ All config is centralized in `src/app/config.ts`.
 | `SIGNER_PRIVATE_KEY` / `SUBMITTER_PRIVATE_KEY` | Signing checked tasks / the wallet that records them and pays the gas |
 | `SUBMITTER_DAILY_LIMIT`, `…_PER_CAMPAIGN`, `…_PER_WALLET` | Records that wallet sends in 24 hours (1000 / 500 / 50) |
 | `GEMINI_API_KEY` | AI campaign builder in create flow |
+| `AI_DRAFT_DAILY_LIMIT`, `…_PER_WALLET` | AI drafts in 24 hours (200 / 20) |
 | `DISCORD_BOT_TOKEN` | Discord membership verification in `/api/verify-task` |
 | `TELEGRAM_BOT_TOKEN` | Telegram membership verification |
 | `NEXT_PUBLIC_HUMANITY_CLIENT_ID` | Humanity Protocol OAuth |

@@ -71,7 +71,7 @@ import {
   type DraftTaskInput,
 } from '@/lib/web3-service'
 import { generateCampaign } from '@/ai/flows/generate-campaign-flow'
-import { parseCampaignGenerationError } from '@/ai/flows/generate-campaign.errors'
+import type { GenerationErrorCategory } from '@/ai/flows/generate-campaign.errors'
 import { DEPLOYMENT_CHAIN } from '@/lib/deployment-chain'
 import { claims } from '@/config/claims'
 import { formatFeeBps, platformFeeLine } from '@/lib/protocol-fee'
@@ -118,6 +118,17 @@ export type WizardWallet = {
   isConnected: boolean
   role: 'host' | 'participant' | null
   checkRoles: (address: string) => Promise<void>
+}
+
+const GENERATION_ERROR_TITLES: Partial<Record<GenerationErrorCategory, string>> = {
+  sign_in: 'Sign in with your wallet first',
+  daily_limit: 'No more AI drafts today',
+  rate_limit: 'The AI service is busy',
+  timeout: 'That took too long',
+  config: 'AI drafting isn’t set up',
+  network: 'We couldn’t reach the AI service',
+  validation: 'Check your description',
+  api_error: 'The AI service had a problem',
 }
 
 /** Initial state for the dev fixture (/_dev/create-campaign) only. Production never passes it. */
@@ -861,8 +872,29 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
     }
     const myId = ++generationIdRef.current
     const isCurrent = () => generationIdRef.current === myId
+    const failed = (category: GenerationErrorCategory, message: string, retryable: boolean) => {
+      setGenerationError({ message, retryable, category })
+      toast({
+        variant: 'destructive',
+        title: GENERATION_ERROR_TITLES[category] ?? 'The draft didn’t work',
+        description: message,
+        duration: 8000,
+      })
+    }
     setIsGenerating(true)
     setGenerationError(null)
+    setGenerationStartedAt(null)
+
+    // Drafting needs a sign-in. The clock starts after it: reading a wallet message takes time.
+    try {
+      await ensureSession(getWalletBrowserProvider(), address)
+    } catch (e) {
+      if (!isCurrent()) return
+      setIsGenerating(false)
+      failed('sign_in', (e as Error).message, true)
+      return
+    }
+    if (!isCurrent()) return
     setGenerationStartedAt(Date.now())
     setGenerationNow(Date.now())
 
@@ -883,15 +915,20 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
     try {
       const result = await generateCampaign(aiPrompt)
       if (!isCurrent()) return // cancelled, skipped or given up — don't touch the form
+      if (!result.ok) {
+        failed(result.error.category, result.error.userMessage, result.error.retryable)
+        return
+      }
+      const { draft } = result
 
       const currentValues = form.getValues()
       form.reset({
         ...currentValues,
-        title: result.title,
-        shortDescription: result.shortDescription,
-        description: result.description,
+        title: draft.title,
+        shortDescription: draft.shortDescription,
+        description: draft.description,
         // AI tasks get the same default as hand-added ones: self-reported → optional.
-        tasks: result.tasks.map((t) => {
+        tasks: draft.tasks.map((t) => {
           // Prefill X fields from the AI's wording when it names a handle / post (#45; the host
           // can edit them).
           const target = parseXTarget(t.description)
@@ -909,58 +946,11 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
       })
       setStep(1)
       setAiOpen(false)
-    } catch (e: any) {
+    } catch (e) {
+      // The action returns its own failures; this is a request that never got an answer.
       if (!isCurrent()) return
       console.error('Error generating campaign:', e)
-
-      let errorTitle = 'The draft didn’t work'
-      let errorMessage = 'Something went wrong. Please try again.'
-      let retryable = true
-      let category = 'unknown'
-
-      const parsed = parseCampaignGenerationError(e)
-      if (parsed) {
-        errorMessage = parsed.userMessage
-        retryable = parsed.retryable
-        category = parsed.category
-
-        switch (parsed.category) {
-          case 'rate_limit':
-            errorTitle = 'The AI service is busy'
-            break
-          case 'timeout':
-            errorTitle = 'That took too long'
-            break
-          case 'config':
-            errorTitle = 'AI drafting isn’t set up'
-            break
-          case 'network':
-            errorTitle = 'We couldn’t reach the AI service'
-            break
-          case 'validation':
-            errorTitle = 'Check your description'
-            break
-          case 'api_error':
-            errorTitle = 'The AI service had a problem'
-            break
-          default:
-            errorTitle = 'The draft didn’t work'
-        }
-      } else {
-        errorMessage =
-          e?.message ||
-          e?.originalMessage ||
-          'Could not generate the campaign. Please try again.'
-      }
-
-      setGenerationError({ message: errorMessage, retryable, category })
-
-      toast({
-        variant: 'destructive',
-        title: errorTitle,
-        description: errorMessage,
-        duration: 8000,
-      })
+      failed('network', 'We couldn’t reach DappDrop. Check your connection, then try again.', true)
     } finally {
       clearTimeout(giveUp)
       if (isCurrent()) {
@@ -983,7 +973,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
     return () => clearInterval(t)
   }, [isGenerating])
   const generationSeconds =
-    generationStartedAt === null ? 0 : Math.max(0, Math.floor((generationNow - generationStartedAt) / 1000))
+    generationStartedAt === null ? null : Math.max(0, Math.floor((generationNow - generationStartedAt) / 1000))
 
   // ---------------------------------------------------------------------------------------------
   // View state (08-site phase 2). Declared before the gate's early return, like every hook above.

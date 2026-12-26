@@ -2,6 +2,7 @@
  * The wizard's last step, when part of the campaign wasn't saved (dev fixture, so only with
  * GATES_DEV_URL): the host sees what and why, "Try again" repeats only the saving, and "Open
  * campaign" appears once everything is saved. The API is answered here; nothing reaches a server.
+ * Also the sign-in that drafting with AI needs.
  *   GATES_DEV_URL=http://localhost:3200 npx playwright test app-create-save
  */
 import { test, expect, type Page } from '@playwright/test'
@@ -81,6 +82,28 @@ test.describe('the last step of /create-campaign (dev server)', () => {
     await page.getByRole('button', { name: 'Try again' }).click()
     await expect(page.locator('[data-not-saved]').getByRole('alert')).toContainText('Connect your wallet, then try again.')
     await expect(page.locator('[data-not-saved]').getByRole('listitem')).toHaveCount(5)
+  })
+
+  test('drafting with AI asks for a sign-in first, and sends no description without one', async ({ page }) => {
+    let answerSession = () => {}
+    const asked = new Promise<void>((resolve) => (answerSession = resolve))
+    await page.route('**/api/auth/session', async (r) => {
+      await asked
+      await r.fulfill({ json: { address: null } })
+    })
+    const sent: string[] = []
+    page.on('request', (r) => {
+      if (r.headers()['next-action']) sent.push(r.url())
+    })
+    await openState(page, 'details')
+    const panel = page.locator('[data-ai-draft]')
+    await panel.getByLabel('Describe your project').fill('Example is a lending protocol on Sepolia.')
+    await panel.getByRole('button', { name: 'Draft my campaign' }).click()
+    await expect(panel.getByRole('status')).toContainText('Checking your sign-in…')
+    answerSession()
+    await expect(panel.getByRole('alert')).toContainText('Connect your wallet, then try again.')
+    await expect(panel.getByRole('button', { name: 'Try again' })).toBeVisible()
+    expect(sent).toEqual([])
   })
 
   test('the review lists the last step as saving, with no transaction', async ({ page }) => {

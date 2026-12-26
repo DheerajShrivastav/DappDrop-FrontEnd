@@ -12,6 +12,9 @@
  * generator are REQUIRED — their failure is an error the user sees. Everything after the first
  * draft exists is BEST-EFFORT: a validator/regeneration failure, a timeout, or a spent budget
  * returns the best draft so far instead of an error or another round.
+ *
+ * Only a signed-in wallet can draft, a set number of times a day (src/lib/ai-draft-limit.ts):
+ * every draft is paid for by DappDrop.
  */
 
 import { generateObject } from 'ai'
@@ -34,34 +37,64 @@ import {
   ValidationResultSchema,
 } from './generate-campaign.schema'
 
+import { verifyWalletSession } from '@/app/lib/dal'
+import { aiDraftLimitsFromEnv, takeAiDraft, type AiDraftLog } from '@/lib/ai-draft-limit'
+import { prisma } from '@/lib/prisma'
 import {
-  type GenerationStage,
-  type GenerationErrorCategory,
+  type CampaignGenerationErrorData,
   CampaignGenerationError,
   wrapAIError,
 } from './generate-campaign.errors'
 
 // ── Public API ───────────────────────────────────────────────────────────────
 
+/** A draft, or why there isn't one. A failure is returned, not thrown (generate-campaign.errors.ts). */
 export async function generateCampaign(
   input: GenerateCampaignInput,
-): Promise<GenerateCampaignOutput> {
-  // Validate input
-  const trimmedInput = input.trim()
+): Promise<{ ok: true; draft: GenerateCampaignOutput } | { ok: false; error: CampaignGenerationErrorData }> {
   try {
-    GenerateCampaignInputSchema.parse(trimmedInput)
-  } catch (zodErr: any) {
-    throw new CampaignGenerationError({
-      stage: 'planning',
-      category: 'validation',
-      userMessage:
-        zodErr?.errors?.[0]?.message ??
-        'Project description must be between 20 and 1000 characters.',
-      retryable: false,
-      cause: zodErr,
-    })
-  }
+    const wallet = await verifyWalletSession().then((s) => s.walletAddress, () => null)
+    if (!wallet) refuse('sign_in', 'Sign in with your wallet to draft with AI.', true)
 
+    const description = GenerateCampaignInputSchema.safeParse(typeof input === 'string' ? input.trim() : input)
+    if (!description.success) {
+      refuse('validation', 'Describe your project in 20 to 1,000 characters.')
+    }
+
+    const limits = aiDraftLimitsFromEnv(process.env)
+    const taken = await takeAiDraft(draftLog, wallet, limits)
+    if (taken === 'wallet') {
+      refuse('daily_limit', 'You’ve used today’s AI drafts for this wallet. Write the campaign yourself, or try again tomorrow.')
+    }
+    if (taken === 'total') {
+      refuse('daily_limit', 'Today’s AI drafts are used up. Write the campaign yourself, or try again tomorrow.')
+    }
+
+    return { ok: true, draft: await draftCampaign(description.data) }
+  } catch (error) {
+    if (!(error instanceof CampaignGenerationError)) console.error('[ai/generate] failed before the AI was asked:', error)
+    else if (error.cause) console.error(`[ai/generate] ${error.data.stage} failed (${error.data.category}):`, error.cause)
+    return { ok: false, error: wrapAIError(error, 'planning').data }
+  }
+}
+
+function refuse(category: 'sign_in' | 'validation' | 'daily_limit', userMessage: string, retryable = false): never {
+  throw new CampaignGenerationError({ stage: 'planning', category, userMessage, retryable })
+}
+
+const AI_DRAFT = 'ai_draft'
+
+const draftLog: AiDraftLog = {
+  add: async (wallet) =>
+    (await prisma.analytics.create({ data: { eventType: AI_DRAFT, userAddress: wallet, data: {} }, select: { id: true } })).id,
+  remove: (id) => prisma.analytics.delete({ where: { id } }),
+  count: (since, wallet) =>
+    prisma.analytics.count({ where: { eventType: AI_DRAFT, userAddress: wallet, timestamp: { gte: since } } }),
+}
+
+// ── The pipeline ─────────────────────────────────────────────────────────────
+
+async function draftCampaign(projectDescription: string): Promise<GenerateCampaignOutput> {
   const started = Date.now()
   const deadline = started + AI_PIPELINE_BUDGET_MS
   const left = () => deadline - Date.now()
@@ -73,9 +106,9 @@ export async function generateCampaign(
   const log = (event: string) => console.info(`[ai/generate] ${event} at ${elapsed()} (${GEMINI_MODEL_ID})`)
 
   // ── Required: no draft without these, so their failures surface as errors.
-  const plan = await runPlanner(trimmedInput, callSignal())
+  const plan = await runPlanner(projectDescription, callSignal())
   log('plan ready')
-  let draft = await runGenerator(trimmedInput, plan, undefined, callSignal())
+  let draft = await runGenerator(projectDescription, plan, undefined, callSignal())
   log('draft ready')
 
   // ── Best-effort from here: a draft exists, so nothing below may become an error.
@@ -87,7 +120,7 @@ export async function generateCampaign(
 
     let validation: ValidationResult
     try {
-      validation = await runValidator(trimmedInput, draft, callSignal(left()))
+      validation = await runValidator(projectDescription, draft, callSignal(left()))
     } catch (valError) {
       // Previously this `continue`d — which re-ran the validator on the SAME draft (the comment
       // claimed it regenerated), so a flaky or truncated validator response multiplied latency.
@@ -124,7 +157,7 @@ export async function generateCampaign(
       .join('\n')
 
     try {
-      draft = await runGenerator(trimmedInput, plan, feedback, callSignal(left()))
+      draft = await runGenerator(projectDescription, plan, feedback, callSignal(left()))
       log(`regenerated (round ${attempt + 1})`)
     } catch (genError) {
       // `draft` still holds the previous (already fixed) version — return that.

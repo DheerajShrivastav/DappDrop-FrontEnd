@@ -4,15 +4,8 @@ import { Chip } from '@/components/app/chip'
 import { PageContainer, PageHeader } from '@/components/app/page-header'
 import { shortAddress } from '@/components/app/format'
 import { verifyWalletSession } from '@/app/lib/dal'
+import { getParticipantDetails, type ParticipantDetails } from '@/lib/participant-details'
 import { getCampaignById } from '@/lib/web3-service'
-
-// Interfaces for our merged data
-interface Participant {
-  walletAddress: string
-  discordUsername: string | null
-  telegramUsername: string | null
-  humanityVerified: boolean
-}
 
 // React Server Component
 export default async function CampaignAdminPage({
@@ -49,34 +42,13 @@ export default async function CampaignAdminPage({
     notFound()
   }
 
-  // Fetch the data from our new API route
-  // Using absolute URL for server-side fetch in Next.js App Router
-  const appUrl =
-    process.env.APP_URL ||
-    (process.env.VERCEL_URL
-      ? `https://${process.env.VERCEL_URL}`
-      : 'http://localhost:3000')
-
-  let participants: Participant[] = []
-  let errorMessage: string | null = null
+  let participants: ParticipantDetails[] = []
+  let failed = false
   try {
-    const res = await fetch(
-      `${appUrl}/api/campaigns/${campaignId}/participants`,
-      {
-        cache: 'no-store', // ensures fresh data on every load for admin dashboard
-      },
-    )
-
-    if (res.ok) {
-      participants = await res.json()
-    } else {
-      const errorText = await res.text()
-      console.error('Failed to fetch participants', errorText)
-      errorMessage = errorText
-    }
+    participants = await getParticipantDetails(Number(campaignId))
   } catch (error) {
-    console.error('Error fetching admin participants:', error)
-    errorMessage = error instanceof Error ? error.message : 'Unknown error'
+    console.error('Error loading participants:', error)
+    failed = true
   }
 
   return (
@@ -99,7 +71,7 @@ export default async function CampaignAdminPage({
             </tr>
           </thead>
           <tbody>
-            {errorMessage ? (
+            {failed ? (
               <tr>
                 <td colSpan={4} className="px-5 py-8 text-ink-2">
                   <span aria-hidden="true" className="mr-2 font-mono font-semibold text-danger">!</span>

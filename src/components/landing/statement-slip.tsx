@@ -155,7 +155,7 @@ export function StatementSlip() {
         </ol>
         {claims.hostCloseGuarded && (
           <p className="slip-full mt-1.5 border-l-2 border-rule pl-3 text-[0.8125rem] text-ink-2">
-            No list within 14 days of the end? DappDrop can publish it (24 h still applies)
+            No list within 14 days of the end? The contract also lets DappDrop publish one (24 h still applies)
           </p>
         )}
 
