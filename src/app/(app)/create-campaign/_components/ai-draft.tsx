@@ -27,7 +27,8 @@ export function AiDraftPanel({
   prompt: string
   onPromptChange: (v: string) => void
   isGenerating: boolean
-  seconds: number
+  /** Since drafting began; null while the wallet sign-in is still being checked. */
+  seconds: number | null
   error: GenerationError | null
   onGenerate: () => void
   onCancel: () => void
@@ -72,9 +73,19 @@ export function AiDraftPanel({
         <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-rule pt-4" role="status" aria-live="polite">
           <Spinner className="text-ink-2" />
           <p className="min-w-0 flex-1 text-[0.875rem] text-ink">
-            Drafting your campaign… <span className="font-mono text-ink-2">{seconds}s</span>
+            {seconds === null ? (
+              'Checking your sign-in…'
+            ) : (
+              <>
+                Drafting your campaign… <span className="font-mono text-ink-2">{seconds}s</span>
+              </>
+            )}
             <span className="block text-[0.8125rem] text-ink-2">
-              {seconds < 45 ? 'Planning, writing and checking it: usually 10–40 seconds.' : 'Still working: the AI service is slower than usual right now.'}
+              {seconds === null
+                ? 'Your wallet may ask you to sign a message. It’s free.'
+                : seconds < 45
+                  ? 'Planning, writing and checking it: usually 10–40 seconds.'
+                  : 'Still working: the AI service is slower than usual right now.'}
             </span>
           </p>
           <button type="button" onClick={onCancel} className="min-h-11 font-mono text-[0.8125rem] uppercase tracking-[0.08em] text-ink-2 underline decoration-rule-strong underline-offset-4 can-hover:hover:text-ink">
