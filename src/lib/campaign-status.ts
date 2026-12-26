@@ -238,7 +238,7 @@ export function getCampaignStatus(
         state: 'overdue_fallback',
         label: 'Ended · list overdue',
         detail:
-          "The host hasn't published the reward list within 14 days, so DappDrop can publish it. Claims still open 24 hours after that.",
+          "The host hasn't published the reward list, which was due within 14 days of the end. Claims open 24 hours after it's published.",
       }
     }
     return {

@@ -63,11 +63,11 @@ export function RuleRibbon() {
       n: 'R5',
       when: 'Host gone quiet?',
       rule: claims.hostCloseGuarded ? (
-        <>If the list isn&apos;t published within 14 days of the end, DappDrop can publish it as a fallback.</>
+        <>If the list isn&apos;t published within 14 days of the end, the contract also lets DappDrop publish one.</>
       ) : (
         <>
-          If the list isn&apos;t published within 14 days of the end, DappDrop can publish it as a fallback, unless the host has
-          already closed the campaign.
+          If the list isn&apos;t published within 14 days of the end, the contract also lets DappDrop publish one, unless the host
+          has already closed the campaign.
         </>
       ),
       more: <>The 24 hours still apply.</>,
