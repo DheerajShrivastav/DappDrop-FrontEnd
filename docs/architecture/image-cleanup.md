@@ -30,14 +30,17 @@ When a host updates an existing campaign's image, the old image is automatically
 A cover can only be an uploaded file if its uploader saved it (see
 [security-implementation.md](security-implementation.md)), so this removes only the host's own file.
 
-### 2. Campaign Creation Cancellation
+### 2. Before the Campaign Is Created
 
-When a user uploads an image during campaign creation and then leaves without creating the campaign,
-the uploaded image is cleaned up.
+The form is kept in the host's browser (`draft-store.ts` and `use-draft-autosave.ts`), and the uploaded
+image belongs to that draft: it stays when the host leaves the page.
+
+It is deleted when the host removes or replaces it, uses **Start over**, or opens the form again after
+the draft has expired (30 days). In a browser that doesn't keep the draft (storage switched off or
+full), it is deleted when the host leaves the page.
 
 **Implementation Details:**
 - Location: `/src/app/(app)/create-campaign/_components/create-campaign.tsx`
-- Uses a React `useEffect` cleanup function, so it runs when the user navigates away
 - Sends the file's URL and its upload token to `POST /api/uploadthing/cleanup`
 - After a failed or rejected transaction the image stays: the form still shows it, and trying again
   uses it
@@ -79,7 +82,7 @@ await utapi.deleteFiles(['key1.png', 'key2.png'])
 All cleanup operations are designed to fail silently to avoid disrupting user experience:
 
 1. **Update scenario**: Logs a warning; the new details are already saved
-2. **Unmount cleanup**: Silent failure (console warning only)
+2. **Cleanup from the form**: Silent failure (console warning only)
 
 ```typescript
 try {
@@ -109,9 +112,8 @@ try {
 - [x] Check UploadThing dashboard for orphaned files
 
 **Cancellation Flow:**
-- [x] Upload image during campaign creation
-- [x] Navigate away without completing
-- [x] Verify image is deleted from UploadThing
+- [ ] Upload image during campaign creation, then refresh: the image is still there
+- [ ] Remove it, or use Start over: it is deleted from UploadThing
 - [ ] After a rejected transaction, the image is still there and can be used
 
 **Edge Cases:**
@@ -134,7 +136,7 @@ try {
 
 ## Limitations
 
-1. **Unmount Timing**: Cleanup may not trigger if browser crashes
+1. **Abandoned Drafts**: An image stays until its draft is opened again; one whose draft never is, or whose browser data was cleared, isn't deleted
 2. **Network Failures**: Delete requests may fail silently
 3. **UploadThing URLs Only**: External URLs are not cleaned up
 4. **No Batch History**: Can't retroactively clean old orphaned files

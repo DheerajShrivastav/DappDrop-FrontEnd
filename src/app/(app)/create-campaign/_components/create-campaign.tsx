@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import dynamic from 'next/dynamic'
 import { Controller, FormProvider, useForm, useFieldArray } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { resolveCampaignTiming, campaignTimingMessage } from '@/lib/campaign-timing'
+import { campaignDatesSchema, resolveCampaignTiming, campaignTimingMessage } from '@/lib/campaign-timing'
 import { OptionCards } from '@/components/option-cards'
 import { RewardTokenStatus, tokenVerdict } from '@/components/reward-token-status'
 import { NftTokenTable } from '@/components/nft-token-table'
@@ -28,7 +28,7 @@ import {
   sortScoreTiers,
   type NftRow,
 } from '@/lib/reward-plan'
-import { defaultScheduleState, scheduleSummary, scheduleToDates, type ScheduleState } from '@/lib/campaign-schedule'
+import { defaultScheduleState, scheduledStartWillMove, scheduleSummary, scheduleToDates, type ScheduleState } from '@/lib/campaign-schedule'
 import config from '@/app/config'
 import {
   Button,
@@ -95,12 +95,15 @@ import {
 } from './campaign-form'
 import { AiDraftPanel, type GenerationError } from './ai-draft'
 import { campaignSaves, campaignTasks, nftDepositSave, nftItems, sendSaves, type CampaignSave, type UnsavedPart } from './campaign-save'
+import { DraftNotice } from './draft-notice'
+import { browserStorage, deleteDraft, draftKey, readDraft, type DraftContent } from './draft-store'
 import { GoLiveChecklist } from './go-live'
 import { HostGate, type HostGatePreview } from './host-gate'
 import { NotSaved } from './not-saved'
 import { TaskSummaryRow } from './task-summary-row'
 import type { BotConfig } from './task-editor'
 import { RailPanels, WizardRail, WizardRailDisclosure } from './wizard-rail'
+import { useDraftAutosave } from './use-draft-autosave'
 import { CheckRow, CopyableAddress, Notice, ReviewSection } from './wizard-ui'
 
 // Step 2 only: the expanded task editor (type menu, Discord/Telegram/payment/Humanity/X fields)
@@ -158,6 +161,8 @@ export type WizardFixture = {
   feeCapNote?: boolean
   /** Stand-ins for the bot config (NEXT_PUBLIC_DISCORD_BOT_INVITE_URL / _TELEGRAM_BOT_USERNAME). */
   bots?: BotConfig
+  /** Keep the form in this browser, as the real page does. */
+  keepDraft?: boolean
 }
 
 /** The redeployed Web3Campaigns caps any protocol fee at 10% (contracts PR #26; claims.feeCapEnforced). */
@@ -183,10 +188,78 @@ function StepSection({ title, help, id, children, className }: { title: string; 
   )
 }
 
+/** An empty form. The dates come from the schedule. */
+const EMPTY_FORM: DraftContent['values'] = {
+  title: '',
+  shortDescription: '',
+  description: '',
+  imageUrl: PLACEHOLDER_IMAGE_URL,
+  humanityGated: false,
+  maxParticipants: '',
+  tasks: [
+    {
+      type: 'SOCIAL_FOLLOW',
+      isOptional: true, // self-reported → optional by default
+      description: '',
+      verificationData: '',
+      discordInviteLink: '',
+      telegramInviteLink: '',
+    },
+  ],
+  reward: {
+    type: 'ERC20',
+    tokenAddress: '0x' as `0x${string}`,
+    amount: '',
+    name: '',
+    settlementMode: 'MERKLE',
+    rankTiers: [],
+    scoreTiers: [],
+    taskPoints: [],
+  },
+}
+const NO_NFTS: NftRow[] = [{ id: '', qty: '1' }]
+
+/** Delete an uploaded cover that no campaign uses. The server checks that this wallet uploaded it. */
+function deleteUpload({ url, token }: UploadedImage) {
+  fetch('/api/uploadthing/cleanup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ imageUrl: url, uploadToken: token }),
+  }).catch((error) => console.warn('Failed to clean up the uploaded image:', error))
+}
+
+/**
+ * One form per wallet: another wallet gets its own draft. Disconnecting keeps the form as it is,
+ * and so does switching wallets once the campaign is being created: only this form can finish it.
+ * `round` starts it again from what this browser has saved.
+ */
 export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixture?: WizardFixture }) {
-  // Step 0 ("Generate with AI") is now a panel on Details, so the wizard opens on step 1.
-  const [step, setStep] = useState(fixture?.step ?? 1)
-  const [aiOpen, setAiOpen] = useState(fixture?.aiOpen ?? true)
+  const [owner, setOwner] = useState(wallet.address)
+  const [round, setRound] = useState(0)
+  const [isCreating, setIsCreating] = useState(false)
+  if (wallet.address && wallet.address !== owner && !isCreating) setOwner(wallet.address)
+  return <Wizard key={`${owner}:${round}`} wallet={wallet} fixture={fixture} owner={owner} onReload={() => setRound((r) => r + 1)} onCreating={setIsCreating} />
+}
+
+type WizardProps = { wallet: WizardWallet; fixture?: WizardFixture; owner: string | null; onReload: () => void; onCreating: (isCreating: boolean) => void }
+
+function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
+  const storageKey = owner && (!fixture || fixture.keepDraft) ? draftKey({ chainId: config.chainId, contract: config.campaignFactoryAddress, wallet: owner }) : null
+  const [{ draft: restored, expired }] = useState(() => (storageKey ? readDraft(browserStorage(), storageKey) : { draft: null, expired: null }))
+  // The Schedule field's input model. `dates` (what the schema validates and submit sends) is
+  // always DERIVED from this via scheduleToDates — never edited directly — so the field, the
+  // Review step and submit can't disagree. See src/lib/campaign-schedule.ts.
+  const [emptySchedule] = useState(() => defaultScheduleState())
+  const [schedule, setSchedule] = useState<ScheduleState>(restored?.schedule ?? emptySchedule)
+  // Time has passed since: a start that's gone by now would move, or the end is too close.
+  const [restoredDatesFit] = useState(() => {
+    const now = new Date()
+    return !restored || (!scheduledStartWillMove(schedule, now) && campaignDatesSchema.safeParse(scheduleToDates(schedule, now)).success)
+  })
+  // Step 0 ("Generate with AI") is now a panel on Details, so the wizard opens on step 1. A restored
+  // draft opens where it was, but not on Review: the reward token is checked on the way there.
+  const [step, setStep] = useState(fixture?.step ?? (restored && restoredDatesFit ? Math.min(restored.step, 3) : 1))
+  const [aiOpen, setAiOpen] = useState(fixture?.aiOpen ?? !(restored?.values.title || restored?.values.description))
   const [isLoading, setIsLoading] = useState(false)
   const [isGenerating, setIsGenerating] = useState(fixture?.generating ?? false)
   // Real elapsed time instead of fake stage timers: the client can't see which stage the
@@ -201,8 +274,8 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
     retryable: boolean
     category: string
   } | null>(fixture?.generationError ?? null)
-  const [aiPrompt, setAiPrompt] = useState(fixture?.aiPrompt ?? '')
-  const [uploadedImage, setUploadedImage] = useState<(UploadedImage & { wallet: string | null }) | null>(null)
+  const [aiPrompt, setAiPrompt] = useState(fixture?.aiPrompt ?? restored?.aiPrompt ?? '')
+  const [uploadedImage, setUploadedImage] = useState<(UploadedImage & { wallet: string | null }) | null>(restored?.cover ? { ...restored.cover, wallet: owner } : null)
   const [campaignCreated, setCampaignCreated] = useState(fixture?.campaignCreated ?? false)
   // v0.6.0 Draft flow: creation is a multi-tx sequence (createCampaign -> batchAddTasks ->
   // configureERC20Reward -> fund -> setMaxParticipants), always landing in Draft. Opening is
@@ -245,43 +318,18 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
   // The uploaded cover. Only the wallet that uploaded it can save it, so it doesn't follow the host
   // to another wallet.
   const cover = uploadedImage?.wallet === address ? uploadedImage : null
+  const changeCover = (image: UploadedImage | null) => {
+    if (cover && cover.url !== image?.url) deleteUpload(cover)
+    setUploadedImage(image && { ...image, wallet: address })
+  }
   const uploadedImageRef = useRef<UploadedImage | null>(null)
   const campaignCreatedRef = useRef(false)
 
-  // The Schedule field's input model. `dates` (what the schema validates and submit sends) is
-  // always DERIVED from this via scheduleToDates — never edited directly — so the field, the
-  // Review step and submit can't disagree. See src/lib/campaign-schedule.ts.
-  const [schedule, setSchedule] = useState<ScheduleState>(() => defaultScheduleState())
   const form = useForm<CampaignFormValues>({
     resolver: zodResolver(campaignSchema),
     defaultValues: {
-      title: '',
-      shortDescription: '',
-      description: '',
+      ...(restored?.values ?? EMPTY_FORM),
       dates: scheduleToDates(schedule, new Date()),
-      imageUrl: PLACEHOLDER_IMAGE_URL,
-      humanityGated: false,
-      maxParticipants: '',
-      tasks: [
-        {
-          type: 'SOCIAL_FOLLOW',
-          isOptional: true, // self-reported → optional by default
-          description: '',
-          verificationData: '',
-          discordInviteLink: '',
-          telegramInviteLink: '',
-        },
-      ],
-      reward: {
-        type: 'ERC20',
-        tokenAddress: '0x' as `0x${string}`,
-        amount: '',
-        name: '',
-        settlementMode: 'MERKLE',
-        rankTiers: [],
-        scoreTiers: [],
-        taskPoints: [],
-      },
       ...fixture?.values,
     },
     mode: 'onChange',
@@ -346,7 +394,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
   const rewardTokenAddress = form.watch('reward.tokenAddress')
   const rewardAmount = form.watch('reward.amount')
   const nftStandard: 'ERC721' | 'ERC1155' = form.watch('reward.nftStandard') ?? 'ERC721'
-  const [nftRows, setNftRows] = useState<NftRow[]>([{ id: '', qty: '1' }])
+  const [nftRows, setNftRows] = useState<NftRow[]>(restored?.nftRows ?? NO_NFTS)
   const applyNftRows = (rows: NftRow[]) => {
     setNftRows(rows)
     const { tokenIds, tokenAmounts } = nftRowsToStrings(rows)
@@ -477,6 +525,31 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tasks.length, settlementMode])
 
+  // --- The draft in this browser ---------------------------------------------------------------
+  const draft = useDraftAutosave(
+    storageKey,
+    () => {
+      const { dates: _, ...values } = form.getValues()
+      return { step, aiPrompt, schedule, values, nftRows, cover: uploadedImage && { url: uploadedImage.url, token: uploadedImage.token } }
+    },
+    { step: 1, aiPrompt: '', schedule: emptySchedule, values: EMPTY_FORM, nftRows: NO_NFTS, cover: null },
+    !!restored,
+  )
+  const { queue: queueDraft } = draft
+  useEffect(() => {
+    const typed = form.watch(queueDraft)
+    return () => typed.unsubscribe()
+  }, [form, queueDraft])
+  useEffect(queueDraft, [queueDraft, step, aiPrompt, schedule, nftRows, uploadedImage])
+  useEffect(() => {
+    if (expired && storageKey) {
+      if (expired.cover) deleteUpload(expired.cover)
+      deleteDraft(browserStorage(), storageKey)
+    }
+    if (!restoredDatesFit) form.trigger('dates')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   // What is saved already, so the last step sends only what's new or didn't go through.
   const savedRef = useRef(new Set<string>())
   const saveKey = ({ url, body }: CampaignSave) => JSON.stringify([url, body])
@@ -507,13 +580,15 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
     if (notSaved.length === 0) toastCreated(createdCampaignId!)
     else toast({ variant: 'destructive', title: 'Not saved yet', description: notSaved[0].reason })
   }
-  // Only this page still has what isn't saved, so ask before closing or reloading it.
+  // Only this page still has what isn't saved, the AI draft being written or the setup that's
+  // running, so ask before closing or reloading it.
+  const wouldLose = unsaved.length > 0 || isGenerating || isLoading
   useEffect(() => {
-    if (unsaved.length === 0) return
+    if (!wouldLose) return
     const ask = (e: BeforeUnloadEvent) => e.preventDefault()
     window.addEventListener('beforeunload', ask)
     return () => window.removeEventListener('beforeunload', ask)
-  }, [unsaved.length])
+  }, [wouldLose])
 
   // v0.6.0 Draft flow (FR-H2..H6): createCampaign -> batchAddTasks -> save the details and task
   // settings -> configureERC20Reward -> fundCampaignERC20 -> setMaxParticipants (optional). Always lands in Draft — opening is
@@ -619,6 +694,8 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
         // any later step in this same submit succeeds.
         setPendingCampaignId(campaignId)
         setCampaignCreated(true)
+        // From here the form belongs to that campaign: kept, it would create a second one.
+        draft.discard()
         setSubmittedEndDate(new Date(timing.endTime * 1000))
       }
 
@@ -753,19 +830,24 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
     campaignCreatedRef.current = campaignCreated
   }, [campaignCreated])
 
-  // Leaving without creating the campaign: delete the image that was uploaded for it. Refs, because
-  // this has to see the latest values, not the ones from the first render.
+  useEffect(() => onCreating(isLoading || campaignCreated), [onCreating, isLoading, campaignCreated])
+
+  // Leaving without creating the campaign, in a browser that doesn't keep the draft: delete the
+  // image that was uploaded for it. Refs, because this has to see the latest values, not the ones
+  // from the first render.
+  const { kept: draftKept } = draft
   useEffect(() => {
     return () => {
-      if (campaignCreatedRef.current || !uploadedImageRef.current) return
-      const { url, token } = uploadedImageRef.current
-      fetch('/api/uploadthing/cleanup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageUrl: url, uploadToken: token }),
-      }).catch((error) => console.warn('Failed to clean up the uploaded image:', error))
+      if (!campaignCreatedRef.current && !draftKept.current && uploadedImageRef.current) deleteUpload(uploadedImageRef.current)
     }
-  }, [])
+  }, [draftKept])
+
+  const startOver = () => {
+    if (cover) deleteUpload(cover)
+    uploadedImageRef.current = null
+    draft.discard()
+    onReload()
+  }
 
   const nextStep = async () => {
     let fieldsToValidate:
@@ -822,6 +904,16 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
       }
     }
     setStep((s) => s + 1)
+  }
+
+  // Something stopped being valid after its step, like a start time that has passed since.
+  const onInvalid = (errs: Record<string, unknown>) => {
+    const broken = [1, 2, 3].find((n) => collectErrors(errs, STEP_FIELDS[n]).length > 0)
+    if (!broken) return
+    toast({ variant: 'destructive', title: 'Check this before you create the campaign', description: collectErrors(errs, STEP_FIELDS[broken])[0].message })
+    if (broken < minStep) return
+    setStep(broken)
+    setSummaryFor(broken)
   }
 
   // Back never returns to a step whose values are already on-chain: Details/Schedule/Tasks once
@@ -895,16 +987,16 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
         failed(result.error.category, result.error.userMessage, result.error.retryable)
         return
       }
-      const { draft } = result
+      const { draft: written } = result
 
       const currentValues = form.getValues()
       form.reset({
         ...currentValues,
-        title: draft.title,
-        shortDescription: draft.shortDescription,
-        description: draft.description,
+        title: written.title,
+        shortDescription: written.shortDescription,
+        description: written.description,
         // AI tasks get the same default as hand-added ones: self-reported → optional.
-        tasks: draft.tasks.map((t) => {
+        tasks: written.tasks.map((t) => {
           // Prefill X fields from the AI's wording when it names a handle / post (#45; the host
           // can edit them).
           const target = parseXTarget(t.description)
@@ -916,6 +1008,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
           }
         }),
       })
+      draft.saveNow()
       toast({
         title: 'Draft ready',
         description: 'Check the name, descriptions and tasks, and change anything you like.',
@@ -1110,9 +1203,17 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
               onSelect: i + 1 >= minStep && i + 1 < step ? () => goTo(i + 1) : undefined,
             }))}
           />
+          <DraftNotice
+            restoredFrom={campaignCreated ? null : (restored?.savedAt ?? null)}
+            hasCover={!!cover}
+            changedElsewhere={draft.changedElsewhere}
+            onLoadLatest={onReload}
+            onKeepThisOne={draft.keepThisOne}
+            onStartOver={startOver}
+          />
           <FormProvider {...form}>
             <div className="mt-10 grid grid-cols-1 items-start gap-10 lg:grid-cols-[minmax(0,1fr)_21rem]">
-              <form onSubmit={fixture ? (e) => e.preventDefault() : form.handleSubmit(onSubmit)} noValidate className="grid min-w-0 grid-cols-1 gap-8" aria-label={`Step ${step}: ${STEPS[step - 1].name}`}>
+              <form onSubmit={fixture ? (e) => e.preventDefault() : form.handleSubmit(onSubmit, onInvalid)} noValidate className="grid min-w-0 grid-cols-1 gap-8" aria-label={`Step ${step}: ${STEPS[step - 1].name}`}>
                 <ErrorSummary ref={summaryRef} errors={summaryErrors} focusOnMount={false} />
 
                 {step === 1 && (
@@ -1194,11 +1295,11 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                                 address={address}
                                 value={cover?.url ?? (field.value !== PLACEHOLDER_IMAGE_URL && isHttpUrl(field.value) ? field.value : null)}
                                 onUploadComplete={(image) => {
-                                  setUploadedImage({ ...image, wallet: address })
+                                  changeCover(image)
                                   form.setValue('imageUrl', PLACEHOLDER_IMAGE_URL, { shouldValidate: true })
                                 }}
                                 onRemove={() => {
-                                  setUploadedImage(null)
+                                  changeCover(null)
                                   form.setValue('imageUrl', PLACEHOLDER_IMAGE_URL, { shouldValidate: true })
                                 }}
                               />
@@ -1210,7 +1311,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                                 onChange={(e) => {
                                   // Clearing the input means "no image", not an invalid URL.
                                   field.onChange(e.target.value.trim() || PLACEHOLDER_IMAGE_URL)
-                                  setUploadedImage(null)
+                                  changeCover(null)
                                 }}
                               />
                             </div>
@@ -1773,6 +1874,8 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                   })()}
 
                 {step < 4 && <WizardRailDisclosure {...rail} feeCapNote={feeCapNote} />}
+
+                {draft.isKept && !restored && !draft.changedElsewhere && <p className="text-[0.8125rem] text-ink-3">Your draft is saved in this browser as you go.</p>}
 
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-rule pt-6">
                   {step > minStep ? (

@@ -1,5 +1,6 @@
 'use client'
 
+import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { CreateCampaign, type WizardFixture, type WizardWallet } from '../../create-campaign/_components/create-campaign'
 import type { CampaignFormValues } from '../../create-campaign/_components/campaign-form'
@@ -66,6 +67,7 @@ const STATES: Record<string, { wallet: WizardWallet; fixture: WizardFixture; not
   },
   'gate-granted': { wallet: host, fixture: { gate: { connection: 'connected', state: { kind: 'granted' } } }, note: 'Host gate, host role added' },
   details: { wallet: host, fixture: { step: 1 }, note: 'Step 1, empty, AI panel open' },
+  kept: { wallet: host, fixture: { keepDraft: true }, note: 'Empty, and kept in this browser as the real page does: type something, then refresh' },
   'details-generating': { wallet: host, fixture: { step: 1, generating: true, aiPrompt: 'Example is a lending protocol on Sepolia. We want testers to take a loan and join our Discord.' }, note: 'Step 1, AI drafting' },
   'details-ai-error': {
     wallet: host,
@@ -131,6 +133,13 @@ const STATES: Record<string, { wallet: WizardWallet; fixture: WizardFixture; not
   },
 }
 
+/** On the real page the wallet connects after the page has loaded, and the saved draft is read then. */
+function AfterConnecting({ wallet, fixture }: { wallet: WizardWallet; fixture: WizardFixture }) {
+  const [connected, setConnected] = useState(false)
+  useEffect(() => setConnected(true), [])
+  return <CreateCampaign wallet={connected ? wallet : { ...wallet, address: null, isConnected: false, role: null }} fixture={fixture} />
+}
+
 export function CreateCampaignFixture({ state }: { state: string }) {
   const s = STATES[state]
   if (!s) {
@@ -152,5 +161,5 @@ export function CreateCampaignFixture({ state }: { state: string }) {
     )
   }
   // Remount per state so every fixture starts from its own initial values.
-  return <CreateCampaign key={state} wallet={s.wallet} fixture={s.fixture} />
+  return s.fixture.keepDraft ? <AfterConnecting key={state} {...s} /> : <CreateCampaign key={state} wallet={s.wallet} fixture={s.fixture} />
 }
