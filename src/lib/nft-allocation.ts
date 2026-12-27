@@ -13,7 +13,8 @@ import {
 } from './web3-service'
 import type { AllocationClaimStatus } from './allocation'
 import { AllocationError, collectQualifyingWallets } from './reward-list-data'
-import { NFT_LEAF, assignNFTs, emptyNFTList, nftLeaf, splitByClaimed } from './reward-list-rules'
+import { nftKey } from './nft-key'
+import { NFT_LEAF, assignNFTs, countCopies, emptyNFTList, nftLeaf, splitByClaimed, unexplainedNFTs } from './reward-list-rules'
 
 const ZERO_ROOT = '0x' + '00'.repeat(32)
 
@@ -30,13 +31,12 @@ const ZERO_ROOT = '0x' + '00'.repeat(32)
  * task-completion + humanity-gating rule as ERC20) are sorted by wallet address for a
  * deterministic, re-proposal-stable order, then deposited items (src/lib/... NFTDeposit rows,
  * tracked off-chain because the contract exposes no enumerable "every tokenId ever deposited"
- * view) are handed out one-per-wallet in deposit order until either wallets or items run out.
- * Every list starts from the items the contract still holds and the wallets that haven't received
- * one, whatever earlier lists said. If there are more qualifying wallets than deposited items, the excess wallets get NO
- * allocation this round — flagged in the proposal response so the host can deposit more and
- * re-propose. Splitting a single ERC1155 tokenId's balance across multiple winners, or
- * assigning multiple distinct items to one wallet, are both out of scope for this default and
- * flagged as follow-ups.
+ * view) are handed out one-per-wallet in deposit order until either wallets or NFTs run out. Each
+ * copy of an ERC1155 item is one prize: ten copies go to ten wallets.
+ * Every list starts from what the contract still holds and the wallets that haven't received an
+ * NFT, whatever earlier lists said. If there are more qualifying wallets than NFTs, the excess
+ * wallets get NO allocation this round, which the proposal response says. Giving one wallet
+ * several NFTs is out of scope for this default.
  */
 
 export type ProposedNFTAllocation = {
@@ -85,8 +85,6 @@ async function findClaimedNFTEntries(
   return Array.from(byLeaf.values()).filter((_, i) => claimed[i])
 }
 
-const itemKey = (i: { tokenAddress: string; tokenId: string }) => `${i.tokenAddress.toLowerCase()}:${i.tokenId}`
-
 export async function proposeNFTAllocation(
   campaignId: number,
   { confirmEmpty = false }: { confirmEmpty?: boolean } = {},
@@ -132,10 +130,9 @@ export async function proposeNFTAllocation(
   // up as gone without a known recipient, and the claim events settle who has it.
   const paidEntries = await findClaimedNFTEntries(moduleAddress, campaignId)
   const held = await readNFTsHeld(moduleAddress, String(campaignId), deposits)
-  const available = deposits.filter((_, i) => held[i])
+  const available = deposits.map((d, i) => ({ ...d, copies: held[i] })).filter((d) => d.copies > BigInt(0))
   const paidWallets = new Set(paidEntries.map((e) => e.wallet))
-  const accountedFor = new Set(paidEntries.map(itemKey))
-  const unexplained = deposits.filter((d, i) => !held[i] && !accountedFor.has(itemKey(d)))
+  const unexplained = unexplainedNFTs(deposits, held, paidEntries)
   if (unexplained.length > 0) {
     try {
       const recipients = await readNFTRecipientsFromLogs(moduleAddress, String(campaignId), unexplained)
@@ -166,7 +163,7 @@ export async function proposeNFTAllocation(
     wallet: wallet.address.toLowerCase(),
     standard: item.standard as 'ERC721' | 'ERC1155',
     tokenId: item.tokenId,
-    amount: item.amount,
+    amount: '1',
     tasksCompleted: wallet.tasksCompleted,
   }))
   const unallocatedQualifyingWallets = without.map((p) => p.address.toLowerCase())
@@ -235,17 +232,11 @@ export async function getNFTAllocationClaimState(
   const onList = new Set(tree.entries.map((e) => e.wallet))
   let outdated = false
   if (tree.status === 'PROPOSED') {
-    const held = await readNFTsHeld(
-      moduleAddress,
-      String(tree.campaignId),
-      tree.entries.map((e) => ({
-        tokenAddress: tree.token,
-        standard: e.nftStandard!,
-        tokenId: e.tokenId!,
-        amount: e.amount,
-      })),
-    )
-    outdated = held.includes(false) || tree.entries.some((e) => paid.has(e.wallet))
+    const listed = tree.entries.map((e) => ({ tokenAddress: tree.token, standard: e.nftStandard!, tokenId: e.tokenId!, amount: e.amount }))
+    const promised = countCopies(listed)
+    const items = Array.from(new Map(listed.map((i) => [nftKey(i), i])).values())
+    const held = await readNFTsHeld(moduleAddress, String(tree.campaignId), items)
+    outdated = items.some((i, n) => held[n] < promised.get(nftKey(i))!) || tree.entries.some((e) => paid.has(e.wallet))
   }
   return { alreadyPaid: Array.from(paid).filter((w) => !onList.has(w)).length, outdated }
 }
