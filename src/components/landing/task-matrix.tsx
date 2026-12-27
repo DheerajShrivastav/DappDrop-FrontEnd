@@ -42,8 +42,8 @@ export function TaskMatrix() {
       task: 'Verified human',
       how: (
         <>
-          {human}. Applied by our app when it builds the list, for reward-list campaigns with “Humanity-verified wallets only” on.
-          {tiered && ' For tiered campaigns, it’s a required task the contract enforces.'}
+          {human}. “Verified humans only” makes it a required task. In reward-list campaigns, our app applies it when it builds the
+          list.{tiered && ' In tiered campaigns, the contract enforces it.'}
         </>
       ),
       chip: ['checked', 'Live'],
@@ -127,9 +127,9 @@ export function TaskMatrix() {
         <div className="hidden rounded-lg border border-rule bg-surface p-5 md:block">
           <h3 className="mh-display text-[1.375rem] leading-tight text-ink">Will bots farm my budget?</h3>
           <p className="mt-1.5 text-small text-ink-2">
-            No tool stops every bot. For reward-list campaigns, turn on “Humanity-verified wallets only” and unverified wallets are
-            left off the reward list.
-            {tiered && ' For tiered campaigns, it adds a required verified-human task that the contract enforces.'} Optional.{' '}
+            No tool stops every bot. Turn on “Verified humans only” and your campaign gets a required verified-human task. In
+            reward-list campaigns, our app leaves unverified wallets off the list.
+            {tiered && ' In tiered campaigns, the contract enforces the task.'} Optional.{' '}
             <Receipt id="humanityFilter" />
           </p>
         </div>

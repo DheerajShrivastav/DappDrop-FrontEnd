@@ -136,9 +136,9 @@ export function HostSteps({
 
   // Before anyone joins, a host can cancel for an immediate refund. Ask the chain (a staticCall of
   // cancelCampaign from the host's signer), so the button only shows when it would go through.
-  const emptyOpen = campaign.status === 'Open' && campaign.participants === 0
+  const cancellable = (campaign.status === 'Draft' || campaign.status === 'Open') && campaign.participants === 0
   useEffect(() => {
-    if (!emptyOpen) return
+    if (!cancellable) return
     let cancelled = false
     getCloseOptions(campaign.id)
       .then((o) => !cancelled && setCanCancelEarly(o.canCancel))
@@ -146,7 +146,7 @@ export function HostSteps({
     return () => {
       cancelled = true
     }
-  }, [emptyOpen, campaign.id])
+  }, [cancellable, campaign.id])
 
   const handleOpen = async () => {
     setOpening(true)
@@ -197,6 +197,26 @@ export function HostSteps({
   // for the redeployed contracts) keeps the UI claim in step with the deployment.
   const closeBlocked = claims.hostCloseGuarded && plan.closeBlocked
 
+  const cancelEarly = (why: string) =>
+    cancellable && canCancelEarly ? (
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <p className="text-small text-ink-2">{why}</p>
+        <ConfirmDialog
+          trigger={
+            <Button size="sm" variant="secondary">
+              Cancel campaign
+            </Button>
+          }
+          title="Cancel this campaign?"
+          body={`${CANCEL_OFFER[cancelOutcome(campaign.settlement)]} You can’t undo this or reopen the campaign.`}
+          confirmLabel="Cancel campaign"
+          cancelLabel="Not now"
+          destructive
+          onConfirm={handleCancel}
+        />
+      </div>
+    ) : undefined
+
   const render = (step: HostStep): { action?: ReactNode; body?: ReactNode } => {
     switch (step.key) {
       case 'opened':
@@ -210,6 +230,7 @@ export function HostSteps({
                 </Link>
               </Button>
             ),
+            body: cancelEarly('You can cancel this one, so it no longer waits on your dashboard.'),
           }
         return {
           action: (
@@ -217,6 +238,7 @@ export function HostSteps({
               {opening ? 'Opening…' : 'Open campaign'}
             </Button>
           ),
+          body: cancelEarly('Changed your mind? You can cancel until someone joins.'),
         }
       case 'ended':
         if (status.state === 'ended_unrecorded')
@@ -227,27 +249,7 @@ export function HostSteps({
               </Button>
             ),
           }
-        if (emptyOpen && canCancelEarly)
-          return {
-            body: (
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                <p className="text-small text-ink-2">Nobody has joined yet, so you can still cancel.</p>
-                <ConfirmDialog
-                  trigger={
-                    <Button size="sm" variant="secondary">
-                      Cancel campaign
-                    </Button>
-                  }
-                  title="Cancel this campaign?"
-                  body={`${CANCEL_OFFER[cancelOutcome(campaign.settlement)]} You can’t undo this or reopen the campaign.`}
-                  confirmLabel="Cancel campaign"
-                  cancelLabel="Not now"
-                  destructive
-                  onConfirm={handleCancel}
-                />
-              </div>
-            ),
-          }
+        if (campaign.status === 'Open') return { body: cancelEarly('Nobody has joined yet, so you can still cancel.') }
         return {}
       case 'list':
         if (campaign.status !== 'Ended' && campaign.status !== 'Closed') return {}

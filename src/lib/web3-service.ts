@@ -2172,28 +2172,17 @@ export type DraftTaskInput = {
   isOptional?: boolean
 }
 
-/**
- * createCampaign -> batchAddTasks, both Draft-only (FR-H2/H3). Task types route through the
- * canonical taxonomy (src/lib/task-types.ts) — no hardcoded enum numbers (Decision 2). Tasks
- * are capped at 20 by the contract; batchAddTasks itself caps at MAX_BATCH_SIZE=50, so the
- * wizard's 20-task cap always fits in a single batch call.
- */
-export const createDraftCampaignWithTasks = async (params: {
+/** createCampaign (FR-H2): the campaign starts as a Draft, without tasks. Resolves to its number. */
+export const createDraftCampaign = async (params: {
   title: string
   startTime: number // unix seconds
   endTime: number
-  tasks: DraftTaskInput[]
 }): Promise<string> => {
   if (!contract) throw new Error('Contract not initialized')
-  const signer = await getSigner()
-  const contractWithSigner = contract.connect(signer) as Contract
+  const contractWithSigner = contract.connect(await getSigner()) as Contract
 
   try {
-    const tx = await contractWithSigner.createCampaign(
-      params.title,
-      params.startTime,
-      params.endTime,
-    )
+    const tx = await contractWithSigner.createCampaign(params.title, params.startTime, params.endTime)
     const receipt = await tx.wait()
     const event = receipt.logs
       .map((log: any) => {
@@ -2205,34 +2194,43 @@ export const createDraftCampaignWithTasks = async (params: {
       })
       .find((e: any) => e && e.name === 'CampaignCreated')
     if (!event) throw new Error('CampaignCreated event not found')
-    const campaignId: bigint = event.args.campaignId
-
-    if (params.tasks.length > 0) {
-      const taskTypes = params.tasks.map((t) => toOnChainTaskType(t.type))
-      const descriptions = params.tasks.map((t) => t.description)
-      const verificationData = params.tasks.map((t) =>
-        ethers.encodeBytes32String(t.verificationData || ''),
-      )
-      const isOptional = params.tasks.map((t) => t.isOptional ?? false)
-
-      const batchTx = await contractWithSigner.batchAddTasks(
-        campaignId,
-        taskTypes,
-        descriptions,
-        verificationData,
-        isOptional,
-      )
-      await batchTx.wait()
-    }
-
-    return campaignId.toString()
+    return event.args.campaignId.toString()
   } catch (error: any) {
     console.error('Error creating draft campaign:', error)
-    const reason = mapContractRevertToMessage(error)
+    toast({ variant: 'destructive', title: 'The campaign wasn’t created', description: mapContractRevertToMessage(error) })
+    throw error
+  }
+}
+
+/** The server or chat name, for reading on-chain. It holds 31 bytes; tasks are checked against the saved
+ * settings, so a longer one is left out. */
+const taskNote = (value: string): string =>
+  ethers.toUtf8Bytes(value).length > 31 ? ethers.ZeroHash : ethers.encodeBytes32String(value)
+
+/**
+ * batchAddTasks (FR-H3), Draft-only. Task types route through the canonical taxonomy
+ * (src/lib/task-types.ts) — no hardcoded enum numbers (Decision 2). The contract caps a campaign at
+ * 20 tasks, so they always fit in one call (MAX_BATCH_SIZE is 50).
+ */
+export const addDraftTasks = async (campaignId: string, tasks: DraftTaskInput[]): Promise<void> => {
+  if (!contract) throw new Error('Contract not initialized')
+  const contractWithSigner = contract.connect(await getSigner()) as Contract
+
+  try {
+    const tx = await contractWithSigner.batchAddTasks(
+      campaignId,
+      tasks.map((t) => toOnChainTaskType(t.type)),
+      tasks.map((t) => t.description),
+      tasks.map((t) => taskNote(t.verificationData || '')),
+      tasks.map((t) => t.isOptional ?? false),
+    )
+    await tx.wait()
+  } catch (error: any) {
+    console.error('Error adding tasks to the draft campaign:', error)
     toast({
       variant: 'destructive',
-      title: 'Campaign Creation Failed',
-      description: reason,
+      title: 'The tasks weren’t added',
+      description: `${mapContractRevertToMessage(error)} Campaign ${campaignId} exists as a draft. Click “Finish setup” to carry on from here.`,
     })
     throw error
   }

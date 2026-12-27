@@ -92,10 +92,10 @@ export function Faq() {
       q: 'Does DappDrop stop bots?',
       a: (
         <>
-          No tool stops every bot. For reward-list campaigns, turn on “Humanity-verified wallets only”{human} and unverified wallets
-          are left off the reward list. Optional.
-          {tiered && ' For tiered campaigns, it adds a required verified-human task that the contract enforces.'} Tasks we can&apos;t
-          check, like follows on X, are labelled self-reported.
+          No tool stops every bot. Turn on “Verified humans only”{human} and your campaign gets a required verified-human task. In
+          reward-list campaigns, our app leaves unverified wallets off the list.
+          {tiered && ' In tiered campaigns, the contract enforces the task.'} Optional. Tasks we can&apos;t check, like follows on X,
+          are labelled self-reported.
         </>
       ),
     },

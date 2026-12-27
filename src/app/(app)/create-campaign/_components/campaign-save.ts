@@ -2,11 +2,12 @@ import type { UploadedImage } from '@/components/campaign-image-upload'
 import { DEPLOYMENT_CHAIN } from '@/lib/deployment-chain'
 import { normalizeDiscordInvite, normalizeTelegramInvite } from '@/lib/invite-links'
 import { normalizeRequiredText, normalizeXHandle, parseXPostUrl } from '@/lib/x-task-fields'
-import { PLACEHOLDER_IMAGE_URL, parseIdList, type CampaignFormValues } from './campaign-form'
+import type { DraftTaskInput } from '@/lib/web3-service'
+import { PLACEHOLDER_IMAGE_URL, addsHumanityTask, parseIdList, type CampaignFormValues } from './campaign-form'
 
 /**
- * The wizard's last step: saving what isn't on-chain (the cover, the descriptions, "Verified humans
- * only" and each task's settings). It's apart from the component so that exactly what failed can be
+ * Saving what isn't on-chain (the cover, the descriptions, "Verified humans only" and each task's
+ * settings), as soon as the campaign exists and again as the wizard's last step. It's apart from the component so that exactly what failed can be
  * sent again without repeating the transactions, and so it can be tested.
  */
 
@@ -14,18 +15,50 @@ import { PLACEHOLDER_IMAGE_URL, parseIdList, type CampaignFormValues } from './c
 export type CampaignSave = { parts: string[]; url: string; body: Record<string, unknown> }
 export type UnsavedPart = CampaignSave & { reason: string }
 
+/** The campaign's tasks as they go on-chain, in order. */
+export function campaignTasks(data: Pick<CampaignFormValues, 'tasks' | 'humanityGated'>): DraftTaskInput[] {
+  const tasks = data.tasks.map((t) => ({
+    type: t.type,
+    description: t.description,
+    verificationData: t.verificationData || '',
+    // With “Verified humans only” the human check can't be optional.
+    isOptional: data.humanityGated && t.type === 'HUMANITY_VERIFICATION' ? false : (t.isOptional ?? false),
+  }))
+  if (!addsHumanityTask(data)) return tasks
+  return [
+    ...tasks,
+    { type: 'HUMANITY_VERIFICATION', description: 'Verify you are human via Humanity Protocol', verificationData: '', isOptional: false },
+  ]
+}
+
+/** The NFTs that were deposited. The contract can't list them, and the reward list is made from this. */
+export function nftDepositSave(campaignId: string, reward: Extract<CampaignFormValues['reward'], { type: 'ERC721' }>): CampaignSave {
+  const { ids, amounts } = nftItems(reward)
+  return {
+    parts: ['The list of NFTs you deposited'],
+    url: `/api/campaigns/${campaignId}/nft-deposits`,
+    body: {
+      tokenAddress: reward.tokenAddress,
+      standard: reward.nftStandard,
+      items: ids.map((tokenId, i) => ({ tokenId, amount: amounts[i] })),
+    },
+  }
+}
+
+export function nftItems(reward: Extract<CampaignFormValues['reward'], { type: 'ERC721' }>): { ids: string[]; amounts: string[] } {
+  const ids = parseIdList(reward.tokenIds)
+  return { ids, amounts: reward.nftStandard === 'ERC1155' ? parseIdList(reward.tokenAmounts || '') : ids.map(() => '1') }
+}
+
 export function campaignSaves({
   campaignId,
   data,
   cover,
-  autoHumanityTask,
 }: {
   campaignId: string
   data: CampaignFormValues
   /** The uploaded cover; null when the host pasted a link or has none. */
   cover: UploadedImage | null
-  /** The wizard added a required verified-human task after the host's own tasks. */
-  autoHumanityTask: boolean
 }): CampaignSave[] {
   const imageUrl = cover?.url ?? data.imageUrl
   const taskSave = (taskIndex: number, taskType: string, part: string, settings: Record<string, unknown>) => ({
@@ -73,7 +106,7 @@ export function campaignSaves({
   })
   // Appended after every form-entered task, so its on-chain index is data.tasks.length. Defaults to
   // the 'is_human' preset since the host never configured one for a task they didn't add.
-  if (autoHumanityTask) {
+  if (addsHumanityTask(data)) {
     saves.push(
       taskSave(data.tasks.length, 'HUMANITY_VERIFICATION', 'The required verified-human task', {
         metadata: { humanityPreset: ['is_human'] },

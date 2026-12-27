@@ -40,6 +40,7 @@ test.describe('the last step of /create-campaign (dev server)', () => {
       /Task 1: Join the Example Discord server.*Not saved/,
       /Task 2: Follow @example on X.*Not saved/,
       /Task 3: Send 0\.001 Sepolia ETH.*Not saved/,
+      /The required verified-human task.*Not saved/,
     ])
     await expect(panel.getByRole('alert')).toContainText('Approve the sign-in message in your wallet, then try again.')
     await expect(page.locator('main').getByRole('button')).toHaveText(['Try again'])
@@ -65,7 +66,7 @@ test.describe('the last step of /create-campaign (dev server)', () => {
     await expect(panel.getByRole('listitem')).toHaveText([/Cover image and descriptions/, /“Verified humans only”/])
     await expect(panel.getByRole('alert')).toContainText('Could not read the campaign from the network.')
     await expect(page.getByRole('button', { name: 'Open campaign' })).toHaveCount(0)
-    expect(sent.map((s) => s.path)).toEqual(['/api/campaigns/12/image', ...Array(3).fill('/api/campaign-task-metadata')])
+    expect(sent.map((s) => s.path)).toEqual(['/api/campaigns/12/image', ...Array(4).fill('/api/campaign-task-metadata')])
 
     detailsFail = false
     sent.length = 0
@@ -81,7 +82,7 @@ test.describe('the last step of /create-campaign (dev server)', () => {
     await openState(page, 'created-not-saved')
     await page.getByRole('button', { name: 'Try again' }).click()
     await expect(page.locator('[data-not-saved]').getByRole('alert')).toContainText('Connect your wallet, then try again.')
-    await expect(page.locator('[data-not-saved]').getByRole('listitem')).toHaveCount(5)
+    await expect(page.locator('[data-not-saved]').getByRole('listitem')).toHaveCount(6)
   })
 
   test('drafting with AI asks for a sign-in first, and sends no description without one', async ({ page }) => {

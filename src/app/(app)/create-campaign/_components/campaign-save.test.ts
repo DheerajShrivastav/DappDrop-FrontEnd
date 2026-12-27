@@ -1,11 +1,14 @@
 /** The wizard's last step (campaign-save.ts): what is sent, and what the host is told. */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { campaignSaves, sendSaves, type CampaignSave } from './campaign-save'
-import { PLACEHOLDER_IMAGE_URL, type CampaignFormValues } from './campaign-form'
+import { campaignSaves, campaignTasks, nftDepositSave, sendSaves, type CampaignSave } from './campaign-save'
+import { PLACEHOLDER_IMAGE_URL, campaignSchema, type CampaignFormValues } from './campaign-form'
 
 const erc20 = (settlementMode = 'MERKLE') =>
   ({ type: 'ERC20', tokenAddress: '0x51e2c0f3a4b5c6d7e8f9a0b1c2d3e4f5b8a907bd', amount: '2500', settlementMode }) as CampaignFormValues['reward']
+
+const nfts = (nftStandard: 'ERC721' | 'ERC1155', tokenIds: string, tokenAmounts?: string) =>
+  ({ type: 'ERC721' as const, tokenAddress: '0x51e2c0f3a4b5c6d7e8f9a0b1c2d3e4f5b8a907bd' as const, nftStandard, tokenIds, tokenAmounts })
 
 const form = (values: Partial<CampaignFormValues> = {}): CampaignFormValues => ({
   title: 'Example: Testnet launch quest',
@@ -19,7 +22,7 @@ const form = (values: Partial<CampaignFormValues> = {}): CampaignFormValues => (
   ...values,
 })
 const saves = (data: CampaignFormValues, extra: Partial<Parameters<typeof campaignSaves>[0]> = {}) =>
-  campaignSaves({ campaignId: '12', data, cover: null, autoHumanityTask: false, ...extra })
+  campaignSaves({ campaignId: '12', data, cover: null, ...extra })
 
 test('the details go out in one request, with the upload token only for an uploaded cover', () => {
   const [plain] = saves(form())
@@ -86,8 +89,38 @@ test('each task with settings gets its own request, under its on-chain index', (
   assert.deepEqual(tasks[6].body.metadata, { xRequiredText: '#example' })
 })
 
+test('“Verified humans only” is a required task, however rewards are split', () => {
+  for (const reward of [erc20(), erc20('SCORE_TIERED'), nfts('ERC721', '1')]) {
+    const tasks = campaignTasks(form({ humanityGated: true, reward }))
+    assert.deepEqual(tasks.map((t) => [t.type, t.isOptional]), [['SOCIAL_FOLLOW', false], ['HUMANITY_VERIFICATION', false]])
+  }
+  const own = form({ humanityGated: true, tasks: [{ type: 'HUMANITY_VERIFICATION', description: 'Verify', isOptional: true }] })
+  assert.deepEqual(campaignTasks(own).map((t) => t.isOptional), [false], 'the host’s own one is used, and is required')
+  assert.equal(campaignTasks({ ...own, humanityGated: false })[0].isOptional, true)
+})
+
+test('a campaign holds 20 tasks, with the added one', () => {
+  const tasks = (n: number) => Array.from({ length: n }, () => ({ type: 'ONCHAIN_TX' as const, description: 'Use the app on Sepolia' }))
+  const problems = (n: number, humanityGated: boolean) =>
+    (campaignSchema.safeParse(form({ tasks: tasks(n), humanityGated })).error?.issues ?? []).filter((i) => i.path.join() === 'tasks').length
+  assert.deepEqual([problems(20, false), problems(21, false), problems(19, true), problems(20, true)], [0, 1, 0, 1])
+})
+
+test('a title and a task’s text fit the contract, which counts bytes', () => {
+  const problems = (values: Partial<CampaignFormValues>) => (campaignSchema.safeParse(form(values)).error?.issues ?? []).map((i) => i.path.join('.')).filter((path) => path !== 'dates')
+  const task = (description: string) => [{ type: 'ONCHAIN_TX' as const, description }]
+  assert.deepEqual(problems({ title: 'a'.repeat(200), tasks: task('a'.repeat(1000)) }), [])
+  assert.deepEqual(problems({ title: '🎉'.repeat(51), tasks: task('a'.repeat(1001)) }), ['title', 'tasks.0.description'])
+})
+
+test('the deposited NFTs are saved with one copy per ERC721 and the given amounts for ERC1155', () => {
+  const items = (reward: ReturnType<typeof nfts>) => nftDepositSave('12', reward).body.items
+  assert.deepEqual(items(nfts('ERC721', '4, 7')), [{ tokenId: '4', amount: '1' }, { tokenId: '7', amount: '1' }])
+  assert.deepEqual(items(nfts('ERC1155', '4, 7', '10, 5')), [{ tokenId: '4', amount: '10' }, { tokenId: '7', amount: '5' }])
+})
+
 test('the added verified-human task is saved after the host’s own tasks', () => {
-  const all = saves(form({ humanityGated: true, reward: erc20('SCORE_TIERED') }), { autoHumanityTask: true })
+  const all = saves(form({ humanityGated: true, reward: erc20('SCORE_TIERED') }))
   assert.deepEqual(all[all.length - 1], {
     parts: ['The required verified-human task'],
     url: '/api/campaign-task-metadata',

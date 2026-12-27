@@ -28,6 +28,15 @@ export function parseIdList(raw: string): string[] {
     .filter((s) => s.length > 0)
 }
 
+/** The contract's limits. It counts a text in bytes, so an emoji takes four. */
+export const MAX_TASKS = 20
+const MAX_TITLE_BYTES = 200
+const MAX_TASK_TEXT_BYTES = 1000
+const fitsIn = (bytes: number) => (text: string) => new TextEncoder().encode(text).length <= bytes
+
+/** “Verified humans only” is a required verified-human task. The wizard adds it unless the host did. */
+export const addsHumanityTask = (v: { humanityGated?: boolean; tasks: { type: TaskType }[] }): boolean =>
+  !!v.humanityGated && !v.tasks.some((t) => t.type === 'HUMANITY_VERIFICATION')
 
 export const taskSchema = z
   .object({
@@ -43,7 +52,8 @@ export const taskSchema = z
     ]),
     description: z
       .string()
-      .min(3, 'Task description must be at least 3 characters long.'),
+      .min(3, 'Task description must be at least 3 characters long.')
+      .refine(fitsIn(MAX_TASK_TEXT_BYTES), 'Too long: up to 1,000 characters fit. Emoji and non-Latin letters count as more than one.'),
     verificationData: z.string().optional(),
     // Optional = participants can skip it and still qualify for the reward (on-chain isOptional).
     isOptional: z.boolean().optional(),
@@ -179,7 +189,10 @@ export function isHttpUrl(value: string | undefined): value is string {
 }
 
 export const campaignSchema = z.object({
-  title: z.string().min(5, 'Title must be at least 5 characters long.'),
+  title: z
+    .string()
+    .min(5, 'Title must be at least 5 characters long.')
+    .refine(fitsIn(MAX_TITLE_BYTES), 'Too long: up to 200 characters fit. Emoji and non-Latin letters count as more than one.'),
   shortDescription: z
     .string()
     .min(10, 'Short description must be at least 10 characters long.'),
@@ -204,7 +217,7 @@ export const campaignSchema = z.object({
       (v) => !v || (/^\d+$/.test(v) && Number(v) <= 100_000),
       'Must be a whole number up to 100,000 (0 or blank = unlimited).',
     ),
-  tasks: z.array(taskSchema).min(1, 'At least one task is required.'),
+  tasks: z.array(taskSchema).min(1, 'At least one task is required.').max(MAX_TASKS, `A campaign can have up to ${MAX_TASKS} tasks.`),
   reward: z.discriminatedUnion('type', [
     z.object({
       type: z.literal('ERC20'),
@@ -275,6 +288,13 @@ export const campaignSchema = z.object({
     }),
   ]),
 }).superRefine((data, ctx) => {
+  if (addsHumanityTask(data) && data.tasks.length === MAX_TASKS) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: `A campaign can have up to ${MAX_TASKS} tasks, and “Verified humans only” adds one. Remove a task.`,
+      path: ['tasks'],
+    })
+  }
   if (data.reward.type === 'ERC721') {
     const problem = nftRowsProblem(
       nftRowsFromStrings(data.reward.tokenIds, data.reward.tokenAmounts),

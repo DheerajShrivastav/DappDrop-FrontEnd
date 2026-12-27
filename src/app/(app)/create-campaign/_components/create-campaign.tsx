@@ -53,7 +53,8 @@ import { isSelfReportedTask, TASK_VERIFICATION_METHOD } from '@/lib/task-types'
 import { parseXTarget } from '@/lib/x-intents'
 import type { TaskType } from '@/lib/types'
 import {
-  createDraftCampaignWithTasks,
+  addDraftTasks,
+  createDraftCampaign,
   configureAndFundERC20Reward,
   setCampaignMaxParticipantsOnChain,
   getProtocolFeeBps,
@@ -68,7 +69,6 @@ import {
   getCampaignById,
   quoteProtocolFee,
   getWalletBrowserProvider,
-  type DraftTaskInput,
 } from '@/lib/web3-service'
 import { generateCampaign } from '@/ai/flows/generate-campaign-flow'
 import type { GenerationErrorCategory } from '@/ai/flows/generate-campaign.errors'
@@ -77,8 +77,10 @@ import { claims } from '@/config/claims'
 import { formatFeeBps, platformFeeLine } from '@/lib/protocol-fee'
 import {
   CLIENT_GENERATION_GIVE_UP_MS,
+  MAX_TASKS,
   PLACEHOLDER_IMAGE_URL,
   STEP_FIELDS,
+  addsHumanityTask,
   campaignSchema,
   collectErrors,
   fieldId,
@@ -90,7 +92,7 @@ import {
   type CampaignFormValues,
 } from './campaign-form'
 import { AiDraftPanel, type GenerationError } from './ai-draft'
-import { campaignSaves, sendSaves, type CampaignSave, type UnsavedPart } from './campaign-save'
+import { campaignSaves, campaignTasks, nftDepositSave, nftItems, sendSaves, type CampaignSave, type UnsavedPart } from './campaign-save'
 import { GoLiveChecklist } from './go-live'
 import { HostGate, type HostGatePreview } from './host-gate'
 import { NotSaved } from './not-saved'
@@ -212,13 +214,14 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
   // succeeds, not just held in a local variable — if a LATER step in the sequence fails
   // (funding is a common rejection point: the host declines the approve/fund tx in their
   // wallet), retrying onSubmit must resume from the first step that hasn't succeeded, never
-  // re-run createDraftCampaignWithTasks (which would create a SECOND on-chain campaign and
+  // re-run createDraftCampaign (which would create a SECOND on-chain campaign and
   // orphan the first, half-configured one).
   const [pendingCampaignId, setPendingCampaignId] = useState<string | null>(null)
   // The endTime actually submitted on-chain. Kept separate from the `dates` form value, which is
   // derived from "now" and would drift if read after creation — the go-live expiry warning must
   // compare against the real on-chain end, not a re-derived one.
   const [submittedEndDate, setSubmittedEndDate] = useState<Date | null>(fixture?.submittedEndDate ?? null)
+  const [pendingTasksAdded, setPendingTasksAdded] = useState(fixture?.campaignCreated ?? false)
   const [pendingFunded, setPendingFunded] = useState(fixture?.pendingFunded ?? false)
   const [pendingTiersSet, setPendingTiersSet] = useState(false)
   const [pendingDeposited, setPendingDeposited] = useState(false)
@@ -370,7 +373,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
       : null
   const tokenSymbol = rewardToken?.symbol ?? 'tokens'
   // Reward locks after a partial create (see fundedReward). The payout method locks as soon as
-  // the campaign exists: the required Humanity task is injected at creation based on it.
+  // the campaign exists.
   const rewardLocked = pendingFunded || pendingDeposited
   const settlementLocked = campaignCreated
   const tiersEditable = rewardType === 'ERC20' && settlementMode !== 'MERKLE' && !pendingTiersSet
@@ -472,14 +475,22 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tasks.length, settlementMode])
 
+  // What is saved already, so the last step sends only what's new or didn't go through.
+  const savedRef = useRef(new Set<string>())
+  const saveKey = ({ url, body }: CampaignSave) => JSON.stringify([url, body])
   /** Save the off-chain part of the campaign. Resolves to what couldn't be saved. */
-  const save = async (saves: CampaignSave[]): Promise<UnsavedPart[]> => {
+  const save = async (all: CampaignSave[]): Promise<UnsavedPart[]> => {
+    const saves = all.filter((s) => !savedRef.current.has(saveKey(s)))
+    if (saves.length === 0) return []
     try {
       await ensureSession(getWalletBrowserProvider(), address)
     } catch (e) {
       return saves.map((s) => ({ ...s, reason: (e as Error).message }))
     }
-    return sendSaves(saves)
+    const notSaved = await sendSaves(saves)
+    const failed = new Set(notSaved.map(saveKey))
+    saves.map(saveKey).forEach((key) => failed.has(key) || savedRef.current.add(key))
+    return notSaved
   }
   const toastCreated = (campaignId: string) =>
     toast({
@@ -502,8 +513,8 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
     return () => window.removeEventListener('beforeunload', ask)
   }, [unsaved.length])
 
-  // v0.6.0 Draft flow (FR-H2..H6): createCampaign -> batchAddTasks -> configureERC20Reward
-  // -> fundCampaignERC20 -> setMaxParticipants (optional). Always lands in Draft — opening is
+  // v0.6.0 Draft flow (FR-H2..H6): createCampaign -> batchAddTasks -> save the details and task
+  // settings -> configureERC20Reward -> fundCampaignERC20 -> setMaxParticipants (optional). Always lands in Draft — opening is
   // a separate, explicit step gated by the go-live checklist (see wizardPhase==='created').
   const onSubmit = async (data: CampaignFormValues) => {
     if (!isConnected || !address) {
@@ -540,20 +551,8 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
       return
     }
 
-    // Tiered settlement has no Merkle tree to filter, so humanity gating for it is enforced by
-    // a REQUIRED HUMANITY_VERIFICATION task instead (docs/HUMANITY_GATING.md point 3) —
-    // auto-add one if the host enabled gating + tiered mode and didn't already add a task of
-    // this type themselves. Every task the wizard creates is already required
-    // (isOptional: false below), so no separate "required" flag is needed. Computed OUTSIDE the
-    // "first attempt only" block below (data-only, doesn't depend on campaign state) since the
-    // per-task metadata step further down needs it on a RESUMED submit too, not just the first.
-    const needsAutoHumanityTask =
-      data.reward.type === 'ERC20' &&
-      data.humanityGated &&
-      data.reward.settlementMode !== 'MERKLE' &&
-      !data.tasks.some((t) => t.type === 'HUMANITY_VERIFICATION')
     // Resume from wherever a PRIOR attempt left off (FR-H7) — never re-run
-    // createDraftCampaignWithTasks once a campaign already exists on-chain for this
+    // createDraftCampaign once a campaign already exists on-chain for this
     // wizard session, or a retry after e.g. a rejected funding tx would create a second,
     // independent campaign and orphan the first, half-configured one.
     let campaignId: string | null = pendingCampaignId
@@ -612,34 +611,26 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
         }
         const { startTime, endTime } = timing
 
-        const draftTasks: DraftTaskInput[] = data.tasks.map((t) => ({
-          type: t.type,
-          description: t.description,
-          verificationData: t.verificationData || '',
-          isOptional: t.isOptional ?? false,
-        }))
-        if (needsAutoHumanityTask) {
-          draftTasks.push({
-            type: 'HUMANITY_VERIFICATION',
-            description: 'Verify you are human via Humanity Protocol',
-            verificationData: '',
-            isOptional: false,
-          })
-        }
-
-        setCreationProgress('Creating campaign and adding tasks…')
-        campaignId = await createDraftCampaignWithTasks({
-          title: data.title,
-          startTime,
-          endTime,
-          tasks: draftTasks,
-        })
+        setCreationProgress('Creating the campaign…')
+        campaignId = await createDraftCampaign({ title: data.title, startTime, endTime })
         // Persist IMMEDIATELY — this on-chain campaign now exists regardless of whether
         // any later step in this same submit succeeds.
         setPendingCampaignId(campaignId)
         setCampaignCreated(true)
         setSubmittedEndDate(new Date(timing.endTime * 1000))
       }
+
+      if (!pendingTasksAdded) {
+        setCreationProgress('Adding the tasks…')
+        await addDraftTasks(campaignId, campaignTasks(data))
+        setPendingTasksAdded(true)
+      }
+
+      // Saved now, not only at the end: the reward takes a few more wallet confirmations, and this
+      // page may be closed before they're done. What doesn't go through is sent again as the last step.
+      const details = campaignSaves({ campaignId, data, cover })
+      setCreationProgress('Saving campaign details…')
+      await save(details)
 
       if (data.reward.type === 'ERC20' && !pendingFunded) {
         setCreationProgress('Configuring and funding the reward pool…')
@@ -675,7 +666,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
             variant: 'destructive',
             title: 'Couldn’t read the token’s decimals',
             description:
-              'Your campaign is created and funded, but its reward tiers weren’t set. Check your connection and click Create again to finish — the steps already done are skipped.',
+              'Your campaign is created and funded, but its reward tiers weren’t set. Check your connection and click “Finish setup”. The steps already done are skipped.',
           })
           return
         }
@@ -698,9 +689,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
 
       if (data.reward.type === 'ERC721' && !pendingDeposited) {
         setCreationProgress('Depositing NFTs…')
-        const ids = parseIdList(data.reward.tokenIds)
-        const amounts =
-          data.reward.nftStandard === 'ERC1155' ? parseIdList(data.reward.tokenAmounts || '') : ids.map(() => '1')
+        const { ids, amounts } = nftItems(data.reward)
         // Contract caps deposits at 100/call — batch larger sets transparently.
         const BATCH = 100
         for (let i = 0; i < ids.length; i += BATCH) {
@@ -713,24 +702,9 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
             await depositERC721Rewards(campaignId, data.reward.tokenAddress, idBatch)
           }
         }
-        // Record what was deposited — the contract has no enumerable view of this, so the
-        // NFT allocation pipeline reads it from here (src/lib/nft-allocation.ts).
-        try {
-          await fetch(`/api/campaigns/${campaignId}/nft-deposits`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({
-              tokenAddress: data.reward.tokenAddress,
-              standard: data.reward.nftStandard,
-              items: ids.map((tokenId, i) => ({ tokenId, amount: amounts[i] })),
-            }),
-          })
-        } catch (e) {
-          console.warn('Failed to record NFT deposits (non-fatal, tokens are already escrowed on-chain):', e)
-        }
         setFundedReward({ tokenAddress: data.reward.tokenAddress })
         setPendingDeposited(true)
+        await save([nftDepositSave(campaignId, data.reward)])
       }
 
       if (data.maxParticipants && Number(data.maxParticipants) > 0 && !pendingCapSet) {
@@ -743,7 +717,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
       }
 
       setCreationProgress('Saving campaign details…')
-      const notSaved = await save(campaignSaves({ campaignId, data, cover, autoHumanityTask: needsAutoHumanityTask }))
+      const notSaved = await save(data.reward.type === 'ERC721' ? [...details, nftDepositSave(campaignId, data.reward)] : details)
       setUnsaved(notSaved)
       setCreatedCampaignId(campaignId)
       setWizardPhase('created')
@@ -1067,6 +1041,11 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
   const feeCapNote = FEE_CAP_SHIPPED || !!fixture?.feeCapNote
 
   const goTo = (s: number) => setStep(s)
+  const addsTask = addsHumanityTask({ humanityGated: humanityGatedWatched, tasks })
+  const maxOwnTasks = MAX_TASKS - (addsTask ? 1 : 0)
+  // Zod reports an error on the list itself as `message`; React Hook Form moves it to `root` for a field array.
+  const tasksError = form.formState.errors.tasks as { message?: string; root?: { message?: string } } | undefined
+  const tasksRootError = tasksError?.root?.message ?? tasksError?.message
   const addTask = () => {
     // Finished tasks fold into one line each (mockup wizard.html); incomplete ones stay open.
     setCollapsedTasks((c) => {
@@ -1250,7 +1229,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                               Verified humans only <span className="ml-1.5 text-[0.8125rem] text-ink-3">Optional; off by default</span>
                             </>
                           }
-                          description="Only wallets verified with Humanity Protocol can claim. Unverified wallets are left out when the reward list is built, so bots and duplicate wallets can’t claim."
+                          description="Only wallets verified with Humanity Protocol can get a reward. Participants see it as a required task, so they know before they join."
                         />
                       )}
                     />
@@ -1259,6 +1238,11 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
 
                 {step === 2 && (
                   <>
+                    {addsTask && (
+                      <Notice title="A required verified-human task will be added">
+                        “Verified humans only” is on, so participants see this task with yours and have to finish it to get a reward. You don’t need to add it yourself.
+                      </Notice>
+                    )}
                     {tasks.length > 0 && tasks.every((t) => isSelfReportedTask(t.type)) && (
                       <Notice>Every task is self-reported. Add a checked task (Discord, Telegram or a verified-human check) to keep bots out.</Notice>
                     )}
@@ -1298,9 +1282,16 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                         return out
                       })()}
                     </div>
-                    <Button variant="secondary" className="justify-self-start" onClick={addTask}>
+                    <Button
+                      variant="secondary"
+                      className="justify-self-start"
+                      onClick={addTask}
+                      disabled={fields.length >= maxOwnTasks}
+                      disabledReason={fields.length >= maxOwnTasks ? `A campaign can have up to ${MAX_TASKS} tasks${addsTask ? ', including the verified-human task' : ''}.` : undefined}
+                    >
                       + Add a task <span className="font-mono text-[0.8125rem] text-ink-3">· {fields.length} so far</span>
                     </Button>
+                    {tasksRootError && <InlineError>{tasksRootError}</InlineError>}
                   </>
                 )}
 
@@ -1613,12 +1604,6 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                       </>
                     )}
 
-                    {rewardType === 'ERC20' && settlementMode !== 'MERKLE' && humanityGatedWatched && (
-                      <Notice tone="attention" title="A required verified-human task will be added">
-                        Tiered payouts have no reward list to filter, so “Verified humans only” is enforced by a required verified-human task instead. It’s added automatically; you don’t need to add it yourself.
-                      </Notice>
-                    )}
-
                     {rewardType === 'ERC721' && !rewardLocked && (
                       <div id={fieldId('reward.tokenIds')} tabIndex={-1} className="grid gap-2 outline-none">
                         <p className="text-[0.9375rem] font-semibold text-ink">Tokens to deposit</p>
@@ -1678,14 +1663,11 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                           : settlementMode === 'SCORE_TIERED'
                             ? `By points · ${plural((scoreTiersWatched || []).length, 'tier')}`
                             : 'Equal split · reward list'
-                    const humanityNote = humanityGatedWatched
-                      ? rewardType === 'ERC20' && settlementMode !== 'MERKLE'
-                        ? 'A required verified-human task is added'
-                        : 'Verified humans only'
-                      : null
+                    const humanityNote = humanityGatedWatched ? `Verified humans only${addsTask ? ' (a required task is added)' : ''}` : null
                     // `done` mirrors the resume flags onSubmit skips on a retry.
                     const txSteps = [
-                      { label: 'Create the campaign and add its tasks', done: campaignCreated },
+                      { label: 'Create the campaign', done: campaignCreated },
+                      { label: 'Add its tasks', done: pendingTasksAdded },
                       {
                         label:
                           rewardType === 'ERC20'
@@ -1781,7 +1763,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                             ))}
                           </ol>
                           <p className="text-[0.8125rem] leading-relaxed text-ink-2">
-                            Your wallet asks you to confirm each transaction. If one fails, click Create again and the finished steps are skipped. The campaign is created as a draft; you open it to participants in a separate, final step.
+                            Your wallet asks you to confirm each transaction. If one fails, click “Finish setup” and the finished steps are skipped. The campaign is created as a draft; you open it to participants in a separate, final step.
                           </p>
                         </section>
                       </>
