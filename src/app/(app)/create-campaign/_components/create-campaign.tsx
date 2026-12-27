@@ -16,6 +16,8 @@ import {
   MAX_TIERS,
   formatTokenAmount,
   nextRankTier,
+  nftPrizeCount,
+  nftRowsFromStrings,
   nftRowsToStrings,
   parseTokenAmount,
   rankTierProblem,
@@ -999,7 +1001,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
   // --- The rail -------------------------------------------------------------------------------
   const title = form.watch('title')
   const selfReportedCount = tasks.filter((t) => isSelfReportedTask(t.type)).length
-  const nftCount = parseIdList(form.watch('reward.tokenIds') || '').length
+  const nftCount = Number(nftPrizeCount(nftRowsFromStrings(form.watch('reward.tokenIds') || '', form.watch('reward.tokenAmounts')), nftStandard))
   const rewardSoFar =
     step < 3
       ? 'Next step'
@@ -1311,7 +1313,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                               value:
                                 rewardType === 'ERC20'
                                   ? `${Number.isFinite(Number(rewardAmount)) ? Number(rewardAmount).toLocaleString(undefined, { maximumFractionDigits: 18 }) : rewardAmount} ${tokenSymbol}`
-                                  : `${parseIdList(form.getValues('reward.tokenIds') || '').length} × ${nftStandard}`,
+                                  : `${nftCount} × ${nftStandard}`,
                             },
                             { label: rewardType === 'ERC20' ? 'Token' : 'Collection', value: <CopyableAddress address={fundedReward?.tokenAddress ?? rewardTokenAddress ?? ''} /> },
                             ...(rewardType === 'ERC20' ? [{ label: 'Payout', value: payoutLabel }] : []),
@@ -1607,7 +1609,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
                     {rewardType === 'ERC721' && !rewardLocked && (
                       <div id={fieldId('reward.tokenIds')} tabIndex={-1} className="grid gap-2 outline-none">
                         <p className="text-[0.9375rem] font-semibold text-ink">Tokens to deposit</p>
-                        <p className="-mt-1 text-[0.8125rem] text-ink-2">Each row is one prize for one qualifying wallet. More than 100 are deposited in automatic batches.</p>
+                        <p className="-mt-1 text-[0.8125rem] text-ink-2">{nftStandard === 'ERC1155' ? 'Each copy is one prize: a token with 10 copies goes to 10 wallets.' : 'Each token is one prize for one qualifying wallet.'} More than 100 rows are deposited in automatic batches.</p>
                         <NftTokenTable rows={nftRows} onChange={applyNftRows} standard={nftStandard} />
                         {rewardErrors.tokenIds?.message && <InlineError>{rewardErrors.tokenIds.message}</InlineError>}
                       </div>

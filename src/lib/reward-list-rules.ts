@@ -1,4 +1,5 @@
 import { StandardMerkleTree } from '@openzeppelin/merkle-tree'
+import { nftKey } from './nft-key'
 
 /**
  * The rules a reward list is built by, with no database or chain access so they are unit-tested.
@@ -36,16 +37,38 @@ export function splitByClaimed<T>(wallets: T[], claimed: boolean[]): { toPay: T[
 }
 
 /** One NFT per wallet, in deposit order, to wallets in address order, so the same facts always give
- * the same list. Wallets beyond the number of NFTs are returned as `without`. */
-export function assignNFTs<W extends { address: string }, I>(
+ * the same list. An ERC1155 item with several copies goes to that many wallets. Wallets beyond the
+ * number of copies are returned as `without`. */
+export function assignNFTs<W extends { address: string }, I extends { copies: bigint }>(
   wallets: W[],
   items: I[],
 ): { assigned: { wallet: W; item: I }[]; without: W[] } {
   const ordered = [...wallets].sort((a, b) => a.address.toLowerCase().localeCompare(b.address.toLowerCase()))
-  return {
-    assigned: ordered.slice(0, items.length).map((wallet, i) => ({ wallet, item: items[i] })),
-    without: ordered.slice(items.length),
+  const assigned: { wallet: W; item: I }[] = []
+  for (const item of items) {
+    const left = ordered.length - assigned.length
+    const copies = item.copies < BigInt(left) ? Number(item.copies) : left
+    for (let n = 0; n < copies; n++) assigned.push({ wallet: ordered[assigned.length], item })
   }
+  return { assigned, without: ordered.slice(assigned.length) }
+}
+
+type NFTCopies = { tokenAddress: string; tokenId: string; amount: string }
+
+/** Copies per NFT, added up: an ERC1155 item can be on a list, or claimed, once for every copy. */
+export function countCopies(items: NFTCopies[]): Map<string, bigint> {
+  const copies = new Map<string, bigint>()
+  for (const i of items) copies.set(nftKey(i), (copies.get(nftKey(i)) ?? BigInt(0)) + BigInt(i.amount))
+  return copies
+}
+
+/** The deposits that lost more copies than `paid` explains, with how many copies left the contract.
+ * `held` is what the contract still has of each deposit. */
+export function unexplainedNFTs<D extends NFTCopies>(deposits: D[], held: bigint[], paid: NFTCopies[]): (D & { gone: bigint })[] {
+  const explained = countCopies(paid)
+  return deposits
+    .map((d, i) => ({ ...d, gone: BigInt(d.amount) - held[i] }))
+    .filter((d) => d.gone > (explained.get(nftKey(d)) ?? BigInt(0)))
 }
 
 /**

@@ -17,6 +17,7 @@ import { addDays, endOfDay, differenceInSeconds } from 'date-fns'
 import { contractErrorMessage, contractErrorName, describeContractError } from './contract-errors'
 import { DEPLOYMENT_CHAIN } from './deployment-chain'
 import { rewardLock, type RewardLock } from './reward-lock'
+import { nftKey } from './nft-key'
 import { takeBackBatches, type HeldNFT, type TakeBackFacts, type TakeBackNFTsResult } from './take-back'
 import { settlementOwedOnClose } from './close-guard'
 import {
@@ -3104,12 +3105,12 @@ export const readNFTLeavesClaimed = async (
     leaves.map((leaf) => [campaignId, leaf]),
   )
 
-/** Which of these deposited NFTs the contract still holds for the campaign, in full. */
+/** How many copies of each deposited NFT the contract still holds for the campaign (ERC721: 1 or 0). */
 export const readNFTsHeld = async (
   moduleAddress: string,
   campaignId: string,
-  items: { tokenAddress: string; standard: string; tokenId: string; amount: string }[],
-): Promise<boolean[]> => {
+  items: { tokenAddress: string; standard: string; tokenId: string }[],
+): Promise<bigint[]> => {
   const c = getNFTSettlementModuleContract(moduleAddress, getEntrypointReadContract().runner!)
   const args = (i: (typeof items)[number]) => [campaignId, i.tokenAddress, i.tokenId]
   const is721 = (i: (typeof items)[number]) => i.standard === 'ERC721'
@@ -3119,22 +3120,21 @@ export const readNFTsHeld = async (
   ])
   let a = 0
   let b = 0
-  return items.map((i) => (is721(i) ? held721[a++] : held1155[b++] >= BigInt(i.amount)))
+  return items.map((i) => (is721(i) ? BigInt(held721[a++] ? 1 : 0) : held1155[b++]))
 }
 
 /**
- * The wallets that received these NFTs, from the module's claim events. Throws unless every one
- * of them is accounted for.
+ * The wallets that received these NFTs, from the module's claim events. Throws unless every copy
+ * that is `gone` is accounted for.
  */
 export const readNFTRecipientsFromLogs = async (
   moduleAddress: string,
   campaignId: string,
-  items: { tokenAddress: string; tokenId: string }[],
+  items: { tokenAddress: string; tokenId: string; gone: bigint }[],
 ): Promise<string[]> => {
   const provider = getEntrypointReadContract().runner as ethers.Provider
   const c = getNFTSettlementModuleContract(moduleAddress, provider)
-  const key = (token: string, tokenId: string | bigint) => `${token.toLowerCase()}:${tokenId}`
-  const missing = new Set(items.map((i) => key(i.tokenAddress, i.tokenId)))
+  const missing = new Map(items.map((i) => [nftKey(i), i.gone]))
   const wallets = new Set<string>()
   const filter = c.filters.NFTRewardClaimed(campaignId)
   const complete = await scanLogsNewestFirst({
@@ -3143,9 +3143,12 @@ export const readNFTRecipientsFromLogs = async (
     query: (from, to) => c.queryFilter(filter, from, to),
     onLogs: (logs) => {
       for (const log of logs) {
-        const { account, token, tokenId } = (log as ethers.EventLog).args
+        const { account, token, tokenId, amount } = (log as ethers.EventLog).args
         wallets.add(account.toLowerCase())
-        missing.delete(key(token, tokenId))
+        const key = nftKey({ tokenAddress: token, tokenId })
+        const left = (missing.get(key) ?? BigInt(0)) - amount
+        if (left > BigInt(0)) missing.set(key, left)
+        else missing.delete(key)
       }
       return missing.size === 0
     },

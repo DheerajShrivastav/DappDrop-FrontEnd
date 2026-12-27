@@ -200,6 +200,13 @@ export function parsePastedNftList(raw: string, withQty: boolean): NftRow[] {
   })
 }
 
+/** How many wallets the rows can pay: one per ERC721 token, one per copy of an ERC1155 token. */
+export function nftPrizeCount(rows: NftRow[], standard: 'ERC721' | 'ERC1155'): bigint {
+  const kept = rows.filter((r) => r.id.trim() !== '')
+  if (standard === 'ERC721') return BigInt(kept.length)
+  return kept.reduce((sum, r) => sum + (/^\d+$/.test(r.qty.trim()) ? BigInt(r.qty.trim()) : BigInt(0)), BigInt(0))
+}
+
 export function nftRowsProblem(rows: NftRow[], standard: 'ERC721' | 'ERC1155'): string | null {
   const kept = rows.filter((r) => r.id.trim() !== '')
   if (kept.length === 0) return 'Add at least one token ID.'
@@ -216,8 +223,7 @@ export function nftRowsProblem(rows: NftRow[], standard: 'ERC721' | 'ERC1155'): 
     }
   }
   // ERC721 only: a unique token can't be deposited twice, so a repeat would revert mid-deposit.
-  // For ERC1155 a repeated ID is legitimately two separate prizes — each deposit row is handed to
-  // its own winner (nft-allocation.ts, one item per wallet in deposit order).
+  // For ERC1155 a repeated ID only adds copies.
   if (standard === 'ERC721' && dups.size) {
     return `Duplicate token ID${dups.size > 1 ? 's' : ''}: ${[...dups].slice(0, 5).join(', ')}. An ERC721 token can only be deposited once.`
   }

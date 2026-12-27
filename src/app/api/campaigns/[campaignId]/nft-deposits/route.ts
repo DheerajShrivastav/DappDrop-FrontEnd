@@ -37,6 +37,16 @@ export async function POST(
   if (!Array.isArray(items) || items.length === 0) {
     return NextResponse.json({ error: 'items must be a non-empty array' }, { status: 400 })
   }
+  // One row per token: copies of the same ERC1155 token, deposited in two rows, are added up.
+  const copies = new Map<string, bigint>()
+  for (const it of items) {
+    const [tokenId, amount] = [it?.tokenId, standard === 'ERC721' ? 1 : (it?.amount ?? 1)].map(String)
+    if (!/^\d{1,78}$/.test(tokenId) || !/^\d{1,78}$/.test(amount) || BigInt(amount) === BigInt(0)) {
+      return NextResponse.json({ error: 'Each item needs a token ID and an amount, in whole numbers' }, { status: 400 })
+    }
+    const id = BigInt(tokenId).toString()
+    copies.set(id, standard === 'ERC721' ? BigInt(1) : (copies.get(id) ?? BigInt(0)) + BigInt(amount))
+  }
 
   let walletAddress: string
   try {
@@ -53,16 +63,16 @@ export async function POST(
 
   try {
     await prisma.nFTDeposit.createMany({
-      data: items.map((it: { tokenId: string; amount?: string }) => ({
+      data: Array.from(copies, ([tokenId, amount]) => ({
         campaignId,
         tokenAddress: tokenAddress.toLowerCase(),
         standard,
-        tokenId: String(it.tokenId),
-        amount: standard === 'ERC721' ? '1' : String(it.amount ?? '1'),
+        tokenId,
+        amount: amount.toString(),
       })),
       skipDuplicates: true, // idempotent — a retried/duplicate record call is a no-op
     })
-    return NextResponse.json({ success: true, recorded: items.length })
+    return NextResponse.json({ success: true, recorded: copies.size })
   } catch (e) {
     console.error('[nft-deposits] error:', e)
     return NextResponse.json({ error: 'Failed to record NFT deposit' }, { status: 500 })

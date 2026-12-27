@@ -1,11 +1,11 @@
 'use client'
 
 import { useState } from 'react'
-import { Button, Input, Textarea, plural } from '@/components/app'
-import { parsePastedNftList, type NftRow } from '@/lib/reward-plan'
+import { Button, Input, Textarea } from '@/components/app'
+import { nftPrizeCount, parsePastedNftList, type NftRow } from '@/lib/reward-plan'
 
 /**
- * Token IDs to deposit, one row per prize. Replaces two parallel textareas (IDs, and for ERC1155
+ * Token IDs to deposit, one row per token, with how many copies for ERC1155. Replaces two parallel textareas (IDs, and for ERC1155
  * a separate list of quantities that had to line up entry-for-entry). Bulk entry stays fast via
  * "Paste a list". The page serialises rows back to the form's tokenIds/tokenAmounts strings, so
  * submit is unchanged.
@@ -25,7 +25,7 @@ export function NftTokenTable({
 
   const update = (i: number, patch: Partial<NftRow>) =>
     onChange(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)))
-  const count = rows.filter((r) => r.id.trim()).length
+  const prizes = nftPrizeCount(rows, standard)
 
   const cols = withQty ? 'grid-cols-[minmax(0,1fr)_6.5rem_4.5rem]' : 'grid-cols-[minmax(0,1fr)_4.5rem]'
   return (
@@ -57,7 +57,7 @@ export function NftTokenTable({
         <Button size="sm" variant="secondary" onClick={() => setPasteOpen((o) => !o)} aria-expanded={pasteOpen}>
           Paste a list
         </Button>
-        <span className="ml-auto font-mono text-[0.8125rem] text-ink-2">{plural(count, 'prize')}</span>
+        <span className="ml-auto font-mono text-[0.8125rem] text-ink-2">{prizes.toLocaleString('en-US')} {prizes === BigInt(1) ? 'prize' : 'prizes'}</span>
       </div>
 
       {pasteOpen && (
