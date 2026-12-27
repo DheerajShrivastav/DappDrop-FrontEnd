@@ -49,16 +49,20 @@ export async function axe(page: Page, { settle = false } = {}) {
   // waits for the opening animation of a dialog. Endless ones (a spinner) and scroll-linked ones
   // have no finite end, so they are never waited for. Nor are those on elements that aren't rendered:
   // inside a closed <details> a transition can start, but the browser never plays it to its end.
+  // One round isn't enough: when a colour is inherited, the element inside starts its own transition
+  // only as the outer one ends. The limit is for a page that never stops starting new ones.
   await page.evaluate(async (all) => {
-    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-    await Promise.all(
-      document
+    for (let round = 0; round < 20; round++) {
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      const running = document
         .getAnimations()
         .filter((a) => all || a instanceof CSSTransition)
+        .filter((a) => a.playState !== 'finished')
         .filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime ?? Infinity))
         .filter((a) => (a.effect as KeyframeEffect).target?.checkVisibility())
-        .map((a) => a.finished.catch(() => undefined)),
-    )
+      if (running.length === 0) return
+      await Promise.all(running.map((a) => a.finished.catch(() => undefined)))
+    }
   }, settle)
   if (!(await page.evaluate(() => 'axe' in window))) await page.addScriptTag({ path: require.resolve('axe-core/axe.min.js') })
   return page.evaluate(async () => {
