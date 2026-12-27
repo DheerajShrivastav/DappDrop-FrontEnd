@@ -11,7 +11,8 @@ import {
   readNFTRecipientsFromLogs,
   readNFTsHeld,
 } from './web3-service'
-import type { AllocationClaimStatus } from './allocation'
+import { NOT_PUBLISHED, type AllocationClaimStatus } from './allocation'
+import { findPublishedList } from './published-root'
 import { AllocationError, collectQualifyingWallets } from './reward-list-data'
 import { NFT_LEAF, assignNFTs, emptyNFTList, nftLeaf, splitByClaimed } from './reward-list-rules'
 
@@ -275,6 +276,9 @@ export async function getPublishedNFTAllocation(campaignId: number) {
 export async function markNFTAllocationPublished(campaignId: number, version: number) {
   const row = await prisma.merkleTree.findUnique({ where: { campaignId_version: { campaignId, version } } })
   if (!row) throw new AllocationError('Allocation version not found')
+  if (!(await findPublishedList(() => getNFTSettlementOnChain(String(campaignId)), row.root))) {
+    throw new AllocationError(NOT_PUBLISHED)
+  }
   await prisma.$transaction([
     prisma.merkleTree.updateMany({
       where: { campaignId, status: 'PUBLISHED', NOT: { version } },
