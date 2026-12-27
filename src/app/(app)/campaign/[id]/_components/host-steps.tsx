@@ -107,6 +107,7 @@ export function HostSteps({
   status,
   plan,
   takeBack,
+  unfinished,
   now,
   onRecordEnd,
   isRecordingEnd,
@@ -117,6 +118,8 @@ export function HostSteps({
   status: CampaignStatusInfo
   plan: HostPlan & { closeBlocked: boolean }
   takeBack: TakeBack
+  /** This browser has the form that is still setting it up. */
+  unfinished: boolean
   now: Date
   onRecordEnd: () => void
   isRecordingEnd: boolean
@@ -221,6 +224,17 @@ export function HostSteps({
     switch (step.key) {
       case 'opened':
         if (step.state !== 'now') return {}
+        if (campaign.status === 'Draft' && unfinished)
+          return {
+            action: (
+              <Button asChild size="sm">
+                <Link href="/create-campaign" prefetch={false}>
+                  Continue setup
+                </Link>
+              </Button>
+            ),
+            body: cancelEarly('Changed your mind? You can cancel until someone joins.'),
+          }
         if (nothingLocked)
           return {
             action: (

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { browserStorage, deleteDraft, hasContent, saveDraft, type DraftContent } from './draft-store'
+import { browserStorage, setupIn } from '@/lib/unfinished-campaign'
+import { deleteDraft, hasContent, saveDraft, type DraftContent } from './draft-store'
 
 const SAVE_DELAY_MS = 500
 
@@ -16,7 +17,7 @@ export function useDraftAutosave(key: string | null, content: () => DraftContent
   /** The browser has this form (so what belongs to it, like the uploaded cover, has to stay). */
   const kept = useRef(wasRestored)
   const [isKept, setIsKept] = useState(wasRestored)
-  const [changedElsewhere, setChangedElsewhere] = useState(false)
+  const [changedElsewhere, setChangedElsewhere] = useState<false | 'edited' | 'setup'>(false)
 
   const write = useCallback(
     (force = false) => {
@@ -54,7 +55,7 @@ export function useDraftAutosave(key: string | null, content: () => DraftContent
       clearTimeout(timer.current)
       timer.current = undefined
       stopped.current = true
-      setChangedElsewhere(true)
+      setChangedElsewhere(setupIn(e.newValue) ? 'setup' : 'edited')
     }
     window.addEventListener('pagehide', flush)
     window.addEventListener('storage', onStorage)
@@ -71,10 +72,10 @@ export function useDraftAutosave(key: string | null, content: () => DraftContent
     saveNow: () => write(),
     kept,
     isKept,
-    /** Another tab saved or deleted this draft, so saving is paused here. */
+    /** Another tab saved or deleted this draft, so saving is paused here. `setup`: it's creating the campaign. */
     changedElsewhere,
-    /** Save this tab's form over the other tab's. */
-    keepThisOne: () => {
+    /** Save this tab's form, over another tab's too. */
+    saveOver: () => {
       stopped.current = false
       setChangedElsewhere(false)
       write(true)

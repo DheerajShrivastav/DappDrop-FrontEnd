@@ -4,7 +4,8 @@
  * from the ONE status model (src/lib/campaign-status.ts).
  *
  * Every action leads to the campaign page, where the host panels already do the work (open,
- * record the end, propose → publish the list, close, reclaim). The dashboard only says what's next.
+ * record the end, propose → publish the list, close, reclaim), except finishing a setup, which is
+ * the form's. The dashboard only says what's next.
  */
 import { format } from 'date-fns'
 import type { Campaign } from '@/lib/types'
@@ -18,6 +19,8 @@ export type NeedsYou = {
   action: string
   /** The part of the campaign page the button leads to. */
   hash?: string
+  /** Where it leads instead of the campaign page. */
+  href?: string
 }
 
 export type HostNext = {
@@ -38,11 +41,17 @@ export function isFundedDraft(c: Campaign): boolean {
   }
 }
 
-export function hostNext(c: Campaign, s: CampaignStatusInfo = getCampaignStatus(c), now: Date = new Date()): HostNext {
+/** `unfinished`: this browser has the form that is still setting this campaign up. */
+export function hostNext(c: Campaign, s: CampaignStatusInfo = getCampaignStatus(c), now: Date = new Date(), unfinished = false): HostNext {
   const t = now.getTime()
   const nothingLocked = rewardLock(c.settlement) === 'none'
   switch (s.state) {
     case 'draft':
+      if (unfinished)
+        return {
+          next: 'Finish its setup',
+          needsYou: { detail: 'Its setup isn’t finished. Carry on from where you stopped.', action: 'Continue setup', href: '/create-campaign' },
+        }
       if (nothingLocked) return { next: 'Can’t open: no reward locked' }
       return {
         next: 'Open it',
@@ -137,12 +146,12 @@ export type HostRow = {
 }
 
 /** Rows for the table, newest end first; "Needs you" keeps the same order. */
-export function hostRows(campaigns: readonly Campaign[], now: Date = new Date()): HostRow[] {
+export function hostRows(campaigns: readonly Campaign[], now: Date = new Date(), unfinishedId: string | null = null): HostRow[] {
   return [...campaigns]
     .sort((a, b) => b.endDate.getTime() - a.endDate.getTime())
     .map((campaign) => {
       const status = getCampaignStatus(campaign, now)
-      return { campaign, status, next: hostNext(campaign, status, now), fundedDraft: isFundedDraft(campaign) }
+      return { campaign, status, next: hostNext(campaign, status, now, campaign.id === unfinishedId), fundedDraft: isFundedDraft(campaign) }
     })
 }
 

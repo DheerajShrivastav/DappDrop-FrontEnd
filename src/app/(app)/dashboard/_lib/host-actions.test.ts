@@ -34,6 +34,14 @@ test('only the states that need the host land in "Needs you"', () => {
   assert.equal(next(claims).needsYou, undefined)
 })
 
+test('a draft this browser is still setting up is finished in the form, not opened', () => {
+  const draft = c('7', { status: 'Draft' })
+  const [mine, other] = hostRows([draft, c('8', { status: 'Draft' })], NOW, '7').sort((a, b) => a.campaign.id.localeCompare(b.campaign.id))
+  assert.deepEqual([mine.next.needsYou?.action, mine.next.needsYou?.href], ['Continue setup', '/create-campaign'])
+  assert.equal(other.next.needsYou?.action, 'Review and open')
+  assert.equal(hostNext(c('7'), getCampaignStatus(c('7'), NOW), NOW, true).next, 'Ends on schedule')
+})
+
 test('reclaim is offered only once the 30 days are over', () => {
   const closedAt = at(-10 * D)
   const early = c('a', { status: 'Closed', endDate: at(-20 * D), settlement: { mode: 'MERKLE_ERC20', erc20MerkleRoot: ROOT, closedAt } })

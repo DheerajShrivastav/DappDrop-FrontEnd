@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { CreateCampaign, type WizardFixture, type WizardWallet } from '../../create-campaign/_components/create-campaign'
 import type { CampaignFormValues } from '../../create-campaign/_components/campaign-form'
+import type { Setup, SetupStep } from '../../create-campaign/_components/setup-progress'
 import { campaignSaves } from '../../create-campaign/_components/campaign-save'
 
 // Example data only: nothing here is read from or sent to the chain.
@@ -54,6 +55,8 @@ const erc20 = (extra: Record<string, unknown> = {}) =>
 const full = (reward: CampaignFormValues['reward'], t = tasks.map((x) => (x.type === 'ONCHAIN_TX' ? { ...x, amount: '0.001', amountDisplay: '0.001 ETH' } : x))) => ({ ...details, tasks: t, reward })
 
 const DAY = 24 * 60 * 60 * 1000
+const seconds = (fromNow: number) => Math.floor((Date.now() + fromNow) / 1000)
+const setupOf = (...done: SetupStep[]): Setup => ({ campaignId: '12', startTime: seconds(300_000), endTime: seconds(7 * DAY), done, sending: null })
 const STATES: Record<string, { wallet: WizardWallet; fixture: WizardFixture; note: string }> = {
   'gate-none': { wallet: nobody, fixture: { gate: { connection: 'none', state: { kind: 'idle' } } }, note: 'Host gate, not connected' },
   'gate-checking': { wallet: host, fixture: { gate: { connection: 'checking', state: { kind: 'idle' } } }, note: 'Host gate, connected, role check in flight' },
@@ -101,22 +104,36 @@ const STATES: Record<string, { wallet: WizardWallet; fixture: WizardFixture; not
   },
   'rewards-locked': {
     wallet: host,
-    fixture: { step: 3, campaignCreated: true, pendingFunded: true, values: full(erc20({ tokenAddress: TOKEN })) },
+    fixture: { step: 3, setup: setupOf('create', 'tasks', 'fund'), values: full(erc20({ tokenAddress: TOKEN })) },
     note: 'Step 3 after funding: the reward is locked (PR #42)',
   },
   review: { wallet: host, fixture: { step: 4, values: { ...full(erc20({ tokenAddress: TOKEN })), maxParticipants: '500' } }, note: 'Step 4, review' },
   'review-retry': {
     wallet: host,
-    fixture: { step: 4, campaignCreated: true, values: full(erc20({ tokenAddress: TOKEN })) },
+    fixture: { step: 4, setup: setupOf('create', 'tasks'), values: full(erc20({ tokenAddress: TOKEN })) },
     note: 'Step 4 after a failed funding tx: step 01 Done, Create again skips it',
+  },
+  'setup-confirming': {
+    wallet: host,
+    fixture: { step: 4, setup: { ...setupOf('create', 'tasks'), sending: { step: 'fund', hash: `0x${'5c'.repeat(32)}` } }, setupState: 'confirming', values: full(erc20({ tokenAddress: TOKEN })) },
+    note: 'Back while the payment is being confirmed: don’t send it again',
+  },
+  'setup-unsure': {
+    wallet: host,
+    fixture: { step: 4, setup: { ...setupOf('create', 'tasks'), sending: { step: 'fund' } }, setupState: 'unsure', values: full(erc20({ tokenAddress: TOKEN })) },
+    note: 'Back, and it can’t be told whether the payment was sent: the host is asked',
+  },
+  'setup-ended': {
+    wallet: host,
+    fixture: { step: 4, setup: { ...setupOf('create', 'tasks'), startTime: seconds(-8 * DAY), endTime: seconds(-DAY) }, setupState: 'ended', values: full(erc20({ tokenAddress: TOKEN })) },
+    note: 'Back after the end time of the unfinished campaign',
   },
   'created-not-saved': {
     wallet: host,
     fixture: {
       step: 4,
       phase: 'created',
-      createdCampaignId: '12',
-      submittedEndDate: new Date(Date.now() + 7 * DAY),
+      setup: setupOf('create', 'tasks', 'fund'),
       values: full(erc20()),
       unsaved: campaignSaves({ campaignId: '12', data: { ...full(erc20()), imageUrl: 'https://example.com/cover.png', humanityGated: true } as CampaignFormValues, cover: null }).map((save) => ({
         ...save,
@@ -125,10 +142,10 @@ const STATES: Record<string, { wallet: WizardWallet; fixture: WizardFixture; not
     },
     note: 'Created phase, but the last step wasn’t saved: Try again, no Open campaign',
   },
-  created: { wallet: host, fixture: { step: 4, phase: 'created', createdCampaignId: '12', submittedEndDate: new Date(Date.now() + 7 * DAY), values: full(erc20()) }, note: 'Created phase' },
+  created: { wallet: host, fixture: { step: 4, phase: 'created', setup: setupOf('create', 'tasks', 'fund'), values: full(erc20()) }, note: 'Created phase' },
   'created-expired': {
     wallet: host,
-    fixture: { step: 4, phase: 'created', createdCampaignId: '12', submittedEndDate: new Date(Date.now() - DAY), values: full(erc20()) },
+    fixture: { step: 4, phase: 'created', setup: { ...setupOf('create', 'tasks', 'fund'), endTime: seconds(-DAY) }, values: full(erc20()) },
     note: 'Created phase, end time already passed',
   },
 }

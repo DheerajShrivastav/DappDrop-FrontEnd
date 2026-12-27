@@ -15,6 +15,7 @@ import { RewardListSection } from './reward-list-section'
 import { TieredLeaderboard } from './tiered-leaderboard'
 import { ReportConcernDialog } from './report-concern-dialog'
 import { CampaignFacts, HostRail } from './campaign-rail'
+import { useUnfinishedCampaign } from '@/lib/unfinished-campaign'
 import { HostBar, HostSteps } from './host-steps'
 import { hostPlan, isTieredMode } from './campaign-model'
 import { factsOf, useTakeBack, type TakeBackLoad } from './take-back'
@@ -84,7 +85,8 @@ export function CampaignView(p: CampaignViewProps) {
   // Opened with nothing in the contract: there is no list and no claim to show.
   const nothingLocked = rewardLock(campaign.settlement) === 'none' && status.state !== 'draft' && status.state !== 'cancelled'
   const takeBack = useTakeBack(campaign, hostView, p.onStatusChange, p.takeBackOverride)
-  const plan = hostPlan(campaign, status, { left: leftovers(factsOf(takeBack.load)), now })
+  const unfinished = useUnfinishedCampaign(p.isHost ? p.address : null) === campaign.id
+  const plan = hostPlan(campaign, status, { left: leftovers(factsOf(takeBack.load)), unfinished, now })
   const report = <ReportConcernDialog campaignId={campaign.id} isConnected={p.isConnected} />
 
   // The dashboard links to #take-back; the host view only exists once the wallet has connected.
@@ -124,6 +126,7 @@ export function CampaignView(p: CampaignViewProps) {
                 status={status}
                 plan={plan}
                 takeBack={takeBack}
+                unfinished={unfinished}
                 now={now}
                 onRecordEnd={p.onRecordEnd}
                 isRecordingEnd={p.isRecordingEnd}

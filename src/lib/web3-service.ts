@@ -187,7 +187,7 @@ const runWithConcurrency = async <T, R>(
 }
 
 // CampaignStatus, by its on-chain number.
-const CAMPAIGN_STATUSES = ['Draft', 'Open', 'Ended', 'Closed', 'Cancelled'] as const
+export const CAMPAIGN_STATUSES = ['Draft', 'Open', 'Ended', 'Closed', 'Cancelled'] as const
 
 const mapContractDataToCampaign = (
   contractData: any,
@@ -1088,6 +1088,41 @@ export const getClaimEvents = async (campaign: Campaign): Promise<ClaimEvent[]> 
   })
 }
 
+/** Each transaction of a campaign's setup. */
+export type SetupTx = 'create' | 'tasks' | 'token' | 'approve' | 'fund' | 'points' | 'tiers' | 'deposit' | 'cap'
+type SetupReceipt = ethers.TransactionReceipt
+/**
+ * Asks the wallet for one setup transaction and waits until it's confirmed. The wizard passes its
+ * own to the functions below, to note each transaction before it's sent.
+ */
+export type SendSetupTx = (tx: SetupTx, request: () => Promise<ethers.ContractTransactionResponse>) => Promise<SetupReceipt>
+
+/** Thrown by a SendSetupTx instead of asking the wallet: the host has left the page. */
+export class SetupStopped extends Error {}
+
+/** Wait until it's confirmed. Speeding it up in the wallet replaces it with the same transaction, which counts too. */
+export const setupConfirmed = async (tx: ethers.ContractTransactionResponse): Promise<SetupReceipt> => {
+  try {
+    // ethers only looks for a replacement when it knows the block to start from, and it doesn't for a contract call.
+    const receipt = await tx.replaceableTransaction(await tx.provider.getBlockNumber()).wait()
+    if (!receipt) throw new Error('The transaction isn’t confirmed yet.')
+    return receipt
+  } catch (e) {
+    if (ethers.isError(e, 'TRANSACTION_REPLACED') && e.reason === 'repriced' && e.receipt.status === 1) return e.receipt
+    throw e
+  }
+}
+const sendAndConfirm: SendSetupTx = async (_, request) => setupConfirmed(await request())
+
+/** Tell the host why a setup step failed, then pass the error on. */
+const setupFailed = (title: string, error: unknown, next = ''): never => {
+  if (!(error instanceof SetupStopped)) {
+    console.error(`${title}:`, error)
+    toast({ variant: 'destructive', title, description: `${mapContractRevertToMessage(error)}${next}` })
+  }
+  throw error
+}
+
 /**
  * Draft-only: commit a campaign to RANK_TIERED and configure its tiers, via the CURRENT GLOBAL
  * DEFAULT module (config.addresses.onChainRewardModule) — the one legitimate call site that
@@ -1099,25 +1134,21 @@ export const configureRankTiers = async (
   campaignId: string,
   tiers: { startRank: number; endRank: number; amount: string }[],
   tokenDecimals: number,
+  send: SendSetupTx = sendAndConfirm,
 ): Promise<void> => {
   const signer = await getSigner()
   const c = getOnChainRewardModuleContract(config.addresses.onChainRewardModule, signer)
   try {
-    const tx = await c.setRankTiers(
-      campaignId,
-      tiers.map((t) => t.startRank),
-      tiers.map((t) => t.endRank),
-      tiers.map((t) => ethers.parseUnits(t.amount, tokenDecimals)),
+    await send('tiers', () =>
+      c.setRankTiers(
+        campaignId,
+        tiers.map((t) => t.startRank),
+        tiers.map((t) => t.endRank),
+        tiers.map((t) => ethers.parseUnits(t.amount, tokenDecimals)),
+      ),
     )
-    await tx.wait()
-  } catch (error: any) {
-    console.error('Error configuring rank tiers:', error)
-    toast({
-      variant: 'destructive',
-      title: 'Failed to configure rank tiers',
-      description: mapContractRevertToMessage(error),
-    })
-    throw error
+  } catch (error) {
+    setupFailed('The rank tiers weren’t set', error)
   }
 }
 
@@ -1127,51 +1158,43 @@ export const configureScoreTiers = async (
   campaignId: string,
   tiers: { minScore: number; amount: string }[],
   tokenDecimals: number,
+  send: SendSetupTx = sendAndConfirm,
 ): Promise<void> => {
   const signer = await getSigner()
   const c = getOnChainRewardModuleContract(config.addresses.onChainRewardModule, signer)
   try {
-    const tx = await c.setScoreTiers(
-      campaignId,
-      tiers.map((t) => t.minScore),
-      tiers.map((t) => ethers.parseUnits(t.amount, tokenDecimals)),
+    await send('tiers', () =>
+      c.setScoreTiers(
+        campaignId,
+        tiers.map((t) => t.minScore),
+        tiers.map((t) => ethers.parseUnits(t.amount, tokenDecimals)),
+      ),
     )
-    await tx.wait()
-  } catch (error: any) {
-    console.error('Error configuring score tiers:', error)
-    toast({
-      variant: 'destructive',
-      title: 'Failed to configure score tiers',
-      description: mapContractRevertToMessage(error),
-    })
-    throw error
+  } catch (error) {
+    setupFailed('The score tiers weren’t set', error)
   }
 }
 
 /** Draft-only: assign point values to specific tasks for SCORE_TIERED scoring. Same
- * global-default call site (must run before/alongside setScoreTiers — either order is fine,
- * per REWARD_SYSTEM.md, since points and tier-mode adoption are independent state). */
+ * global-default call site. The wizard sends them before setScoreTiers: the contract can't list the
+ * points, so tiers that are set also mean the points are. */
 export const configureTaskPoints = async (
   campaignId: string,
   points: { taskIndex: number; points: number }[],
+  send: SendSetupTx = sendAndConfirm,
 ): Promise<void> => {
   const signer = await getSigner()
   const c = getOnChainRewardModuleContract(config.addresses.onChainRewardModule, signer)
   try {
-    const tx = await c.setTaskPoints(
-      campaignId,
-      points.map((p) => p.taskIndex),
-      points.map((p) => p.points),
+    await send('points', () =>
+      c.setTaskPoints(
+        campaignId,
+        points.map((p) => p.taskIndex),
+        points.map((p) => p.points),
+      ),
     )
-    await tx.wait()
-  } catch (error: any) {
-    console.error('Error configuring task points:', error)
-    toast({
-      variant: 'destructive',
-      title: 'Failed to configure task points',
-      description: mapContractRevertToMessage(error),
-    })
-    throw error
+  } catch (error) {
+    setupFailed('The task points weren’t set', error)
   }
 }
 
@@ -1231,7 +1254,8 @@ export const depositERC721Rewards = async (
   campaignId: string,
   tokenAddress: string,
   tokenIds: string[],
-): Promise<string> => {
+  send: SendSetupTx = sendAndConfirm,
+): Promise<void> => {
   if (tokenIds.length === 0 || tokenIds.length > 100) {
     throw new Error('depositERC721Rewards: batch must be 1-100 tokenIds.')
   }
@@ -1242,25 +1266,14 @@ export const depositERC721Rewards = async (
     ['function isApprovedForAll(address,address) view returns (bool)', 'function setApprovalForAll(address,bool)'],
     signer,
   )
-  const approved: boolean = await nft.isApprovedForAll(signerAddress, config.addresses.entrypoint)
-  if (!approved) {
-    const approveTx = await nft.setApprovalForAll(config.addresses.entrypoint, true)
-    await approveTx.wait()
-  }
   if (!contract) throw new Error('Contract not initialized')
   const contractWithSigner = contract.connect(signer) as Contract
   try {
-    const tx = await contractWithSigner.depositERC721Rewards(campaignId, tokenAddress, tokenIds)
-    const receipt = await tx.wait()
-    return receipt?.hash
-  } catch (error: any) {
-    console.error('Error depositing ERC721 rewards:', error)
-    toast({
-      variant: 'destructive',
-      title: 'Failed to deposit NFTs',
-      description: mapContractRevertToMessage(error),
-    })
-    throw error
+    const approved: boolean = await nft.isApprovedForAll(signerAddress, config.addresses.entrypoint)
+    if (!approved) await send('approve', () => nft.setApprovalForAll(config.addresses.entrypoint, true))
+    await send('deposit', () => contractWithSigner.depositERC721Rewards(campaignId, tokenAddress, tokenIds))
+  } catch (error) {
+    setupFailed('The NFTs weren’t deposited', error)
   }
 }
 
@@ -1270,7 +1283,8 @@ export const depositERC1155Rewards = async (
   tokenAddress: string,
   ids: string[],
   amounts: string[],
-): Promise<string> => {
+  send: SendSetupTx = sendAndConfirm,
+): Promise<void> => {
   if (ids.length === 0 || ids.length > 100 || ids.length !== amounts.length) {
     throw new Error('depositERC1155Rewards: 1-100 ids, matching amounts array.')
   }
@@ -1281,25 +1295,14 @@ export const depositERC1155Rewards = async (
     ['function isApprovedForAll(address,address) view returns (bool)', 'function setApprovalForAll(address,bool)'],
     signer,
   )
-  const approved: boolean = await nft.isApprovedForAll(signerAddress, config.addresses.entrypoint)
-  if (!approved) {
-    const approveTx = await nft.setApprovalForAll(config.addresses.entrypoint, true)
-    await approveTx.wait()
-  }
   if (!contract) throw new Error('Contract not initialized')
   const contractWithSigner = contract.connect(signer) as Contract
   try {
-    const tx = await contractWithSigner.depositERC1155Rewards(campaignId, tokenAddress, ids, amounts)
-    const receipt = await tx.wait()
-    return receipt?.hash
-  } catch (error: any) {
-    console.error('Error depositing ERC1155 rewards:', error)
-    toast({
-      variant: 'destructive',
-      title: 'Failed to deposit NFTs',
-      description: mapContractRevertToMessage(error),
-    })
-    throw error
+    const approved: boolean = await nft.isApprovedForAll(signerAddress, config.addresses.entrypoint)
+    if (!approved) await send('approve', () => nft.setApprovalForAll(config.addresses.entrypoint, true))
+    await send('deposit', () => contractWithSigner.depositERC1155Rewards(campaignId, tokenAddress, ids, amounts))
+  } catch (error) {
+    setupFailed('The NFTs weren’t deposited', error)
   }
 }
 
@@ -2173,33 +2176,26 @@ export type DraftTaskInput = {
   isOptional?: boolean
 }
 
-/** createCampaign (FR-H2): the campaign starts as a Draft, without tasks. Resolves to its number. */
-export const createDraftCampaign = async (params: {
-  title: string
-  startTime: number // unix seconds
-  endTime: number
-}): Promise<string> => {
+/** The number of the campaign this transaction created. */
+export const createdCampaignId = (receipt: SetupReceipt): string => {
+  const { interface: abi, target } = getEntrypointReadContract()
+  const ours = receipt.logs.filter((log) => log.address.toLowerCase() === String(target).toLowerCase())
+  const event = ours.map((log) => abi.parseLog(log)).find((e) => e?.name === 'CampaignCreated')
+  if (!event) throw new Error('CampaignCreated event not found')
+  return event.args.campaignId.toString()
+}
+
+/** createCampaign (FR-H2): the campaign starts as a Draft, without tasks. */
+export const createDraftCampaign = async (
+  params: { title: string; startTime: number; endTime: number }, // unix seconds
+  send: SendSetupTx = sendAndConfirm,
+): Promise<void> => {
   if (!contract) throw new Error('Contract not initialized')
   const contractWithSigner = contract.connect(await getSigner()) as Contract
-
   try {
-    const tx = await contractWithSigner.createCampaign(params.title, params.startTime, params.endTime)
-    const receipt = await tx.wait()
-    const event = receipt.logs
-      .map((log: any) => {
-        try {
-          return contract?.interface.parseLog(log) || null
-        } catch {
-          return null
-        }
-      })
-      .find((e: any) => e && e.name === 'CampaignCreated')
-    if (!event) throw new Error('CampaignCreated event not found')
-    return event.args.campaignId.toString()
-  } catch (error: any) {
-    console.error('Error creating draft campaign:', error)
-    toast({ variant: 'destructive', title: 'The campaign wasn’t created', description: mapContractRevertToMessage(error) })
-    throw error
+    await send('create', () => contractWithSigner.createCampaign(params.title, params.startTime, params.endTime))
+  } catch (error) {
+    setupFailed('The campaign wasn’t created', error)
   }
 }
 
@@ -2213,27 +2209,22 @@ const taskNote = (value: string): string =>
  * (src/lib/task-types.ts) — no hardcoded enum numbers (Decision 2). The contract caps a campaign at
  * 20 tasks, so they always fit in one call (MAX_BATCH_SIZE is 50).
  */
-export const addDraftTasks = async (campaignId: string, tasks: DraftTaskInput[]): Promise<void> => {
+export const addDraftTasks = async (campaignId: string, tasks: DraftTaskInput[], send: SendSetupTx = sendAndConfirm): Promise<void> => {
   if (!contract) throw new Error('Contract not initialized')
   const contractWithSigner = contract.connect(await getSigner()) as Contract
 
   try {
-    const tx = await contractWithSigner.batchAddTasks(
-      campaignId,
-      tasks.map((t) => toOnChainTaskType(t.type)),
-      tasks.map((t) => t.description),
-      tasks.map((t) => taskNote(t.verificationData || '')),
-      tasks.map((t) => t.isOptional ?? false),
+    await send('tasks', () =>
+      contractWithSigner.batchAddTasks(
+        campaignId,
+        tasks.map((t) => toOnChainTaskType(t.type)),
+        tasks.map((t) => t.description),
+        tasks.map((t) => taskNote(t.verificationData || '')),
+        tasks.map((t) => t.isOptional ?? false),
+      ),
     )
-    await tx.wait()
-  } catch (error: any) {
-    console.error('Error adding tasks to the draft campaign:', error)
-    toast({
-      variant: 'destructive',
-      title: 'The tasks weren’t added',
-      description: `${mapContractRevertToMessage(error)} Campaign ${campaignId} exists as a draft. Click “Finish setup” to carry on from here.`,
-    })
-    throw error
+  } catch (error) {
+    setupFailed('The tasks weren’t added', error, ` Campaign ${campaignId} exists as a draft. Click “Finish setup” to carry on from here.`)
   }
 }
 
@@ -2247,50 +2238,30 @@ export const configureAndFundERC20Reward = async (
   campaignId: string,
   tokenAddress: string,
   amountHumanReadable: string,
-): Promise<{ decimals: number; amountWei: bigint }> => {
+  send: SendSetupTx = sendAndConfirm,
+): Promise<{ decimals: number }> => {
   if (!contract) throw new Error('Contract not initialized')
   const signer = await getSigner()
   const signerAddress = await signer.getAddress()
   const contractWithSigner = contract.connect(signer) as Contract
 
   const info = await getERC20TokenInfo(tokenAddress)
-  if (!info) {
-    throw new Error(
-      'Could not read this token contract (decimals/symbol). Confirm the address is a deployed ERC20 token on the target chain.',
-    )
-  }
+  if (!info) return setupFailed('The reward wasn’t locked', new Error('We couldn’t read this token’s contract. Check its address and your connection, then try again.'))
   const amountWei = ethers.parseUnits(amountHumanReadable, info.decimals)
 
   try {
-    const configureTx = await contractWithSigner.configureERC20Reward(
-      campaignId,
-      tokenAddress,
-    )
-    await configureTx.wait()
+    await send('token', () => contractWithSigner.configureERC20Reward(campaignId, tokenAddress))
 
     const token = new ethers.Contract(tokenAddress, ERC20_MIN_ABI, signer)
     const allowance: bigint = await token.allowance(
       signerAddress,
       config.addresses.entrypoint,
     )
-    if (allowance < amountWei) {
-      const approveTx = await token.approve(config.addresses.entrypoint, amountWei)
-      await approveTx.wait()
-    }
-
-    const fundTx = await contractWithSigner.fundCampaignERC20(campaignId, amountWei)
-    await fundTx.wait()
-
-    return { decimals: info.decimals, amountWei }
-  } catch (error: any) {
-    console.error('Error configuring/funding ERC20 reward:', error)
-    const reason = mapContractRevertToMessage(error)
-    toast({
-      variant: 'destructive',
-      title: 'Funding Failed',
-      description: reason,
-    })
-    throw error
+    if (allowance < amountWei) await send('approve', () => token.approve(config.addresses.entrypoint, amountWei))
+    await send('fund', () => contractWithSigner.fundCampaignERC20(campaignId, amountWei))
+    return { decimals: info.decimals }
+  } catch (error) {
+    return setupFailed('The reward wasn’t locked', error)
   }
 }
 
@@ -2298,22 +2269,15 @@ export const configureAndFundERC20Reward = async (
 export const setCampaignMaxParticipantsOnChain = async (
   campaignId: string,
   cap: number,
+  send: SendSetupTx = sendAndConfirm,
 ): Promise<void> => {
   if (!contract) throw new Error('Contract not initialized')
   const signer = await getSigner()
   const contractWithSigner = contract.connect(signer) as Contract
   try {
-    const tx = await contractWithSigner.setMaxParticipants(campaignId, cap)
-    await tx.wait()
-  } catch (error: any) {
-    console.error('Error setting max participants:', error)
-    const reason = mapContractRevertToMessage(error)
-    toast({
-      variant: 'destructive',
-      title: 'Failed to Set Participant Cap',
-      description: reason,
-    })
-    throw error
+    await send('cap', () => contractWithSigner.setMaxParticipants(campaignId, cap))
+  } catch (error) {
+    setupFailed('The participant cap wasn’t set', error)
   }
 }
 
