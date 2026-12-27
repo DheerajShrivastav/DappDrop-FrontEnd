@@ -151,11 +151,13 @@ export const CANCEL_DONE: Record<CancelOutcome, string> = {
  *
  * `left`: what the chain still holds for a closed or cancelled campaign (take-back.ts). With
  * nothing ever locked, the plan is only: created, opened, ended, closed.
+ *
+ * `unfinished`: this browser has the form that is still setting this campaign up.
  */
 export function hostPlan(
   campaign: CampaignStatusInput,
   status: Pick<CampaignStatusInfo, 'state' | 'claimsOpenAt' | 'sweepEligibleAt'>,
-  { left = 'unknown', now = new Date() }: { left?: Leftovers; now?: Date } = {},
+  { left = 'unknown', unfinished = false, now = new Date() }: { left?: Leftovers; unfinished?: boolean; now?: Date } = {},
 ): HostPlan & { closeBlocked: boolean } {
   const s = status.state
   const tiered = isTieredMode(campaign.settlement?.mode)
@@ -167,6 +169,7 @@ export function hostPlan(
   const joined = campaign.participants
   const lock = rewardLock(settlement)
   const nothingLocked = lock === 'none'
+  const isSetup = unfinished && s === 'draft'
   const closed = s === 'closed_claimable' || s === 'closed_no_claimants'
   const takeBackOpen = Boolean(status.sweepEligibleAt && now.getTime() >= status.sweepEligibleAt.getTime())
 
@@ -205,14 +208,17 @@ export function hostPlan(
       : lock === 'unknown'
         ? 'We couldn’t check what’s locked for this campaign. Refresh the page to try again.'
         : s === 'draft'
-          ? 'The campaign and its reward are set up as a draft.'
+          ? isSetup
+            ? 'The campaign exists as a draft.'
+            : 'The campaign and its reward are set up as a draft.'
           : s === 'swept' || left === 'none'
             ? 'The reward was held in escrow by the contract.'
             : 'The reward is held in escrow by the contract.',
-    opened:
-      s === 'draft'
+    opened: isSetup
+      ? 'Its setup isn’t finished. Carry on from where you stopped; what’s done isn’t sent again.'
+      : s === 'draft'
         ? nothingLocked
-          ? 'It can’t be opened without a reward. Start a new campaign and lock the reward when you create it.'
+          ? 'It can’t be opened without a reward. Finish its setup in the browser you created it in, or start a new campaign.'
           : 'Participants can join once you open it. You can’t move the end time later.'
         : s === 'upcoming'
           ? `Opens ${shortDateTime(start)}. Participants can join from then.`
@@ -253,7 +259,7 @@ export function hostPlan(
   }
   const title: Record<HostStepKey, string> = {
     created: s === 'draft' || lock !== 'locked' ? 'Created' : 'Created and funded',
-    opened: s === 'draft' ? 'Open the campaign' : 'Opened to participants',
+    opened: isSetup ? 'Finish the setup' : s === 'draft' ? 'Open the campaign' : 'Opened to participants',
     ended: s === 'open' || s === 'upcoming' ? 'Runs until the end time' : s === 'ended_unrecorded' ? 'Record the end' : 'Ended on schedule',
     list: 'Publish the reward list',
     review: '24-hour public review',
@@ -312,6 +318,8 @@ export function hostPlan(
   } else if (left === 'some' && s === 'cancelled') {
     needsYou.cancelled = 'This campaign was cancelled. Its NFTs are still in the contract: take them back below.'
   }
+
+  if (isSetup) needsYou.draft = 'One thing needs you: finish its setup.'
 
   // The contract's own guard (contracts PR #26): closeCampaign reverts SettlementNotPublished
   // while escrowed tokens or deposited NFTs have no published list. Mirrored from the settlement

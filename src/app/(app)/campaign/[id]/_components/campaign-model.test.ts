@@ -138,8 +138,20 @@ test('host plan: a draft without a locked reward says it can’t be opened', () 
   const p = planAt({ ...base, status: 'Draft', settlement: NONE })
   assert.match(p.needsYou, /can’t be opened/)
   assert.equal(step(p, 'created').detail, 'No reward is locked in this campaign.')
-  assert.match(step(p, 'opened').detail, /Start a new campaign/)
+  assert.match(step(p, 'opened').detail, /start a new campaign/)
   assert.equal(step(planAt({ ...base, status: 'Draft', settlement: TOKENS }), 'created').detail, 'The campaign and its reward are set up as a draft.')
+})
+
+test('host plan: a draft this browser is still setting up is finished first', () => {
+  for (const settlement of [NONE, TOKENS]) {
+    const input: CampaignStatusInput = { ...base, status: 'Draft', settlement }
+    const p = hostPlan(input, getCampaignStatus(input, NOW), { unfinished: true, now: NOW })
+    assert.match(p.needsYou, /finish its setup/)
+    assert.equal(step(p, 'opened').title, 'Finish the setup')
+    assert.doesNotMatch(p.steps.map((x) => x.detail).join(' '), /its reward are set up|once you open it/)
+  }
+  const open = hostPlan(base, getCampaignStatus(base, NOW), { unfinished: true, now: NOW })
+  assert.equal(step(open, 'opened').title, 'Opened to participants')
 })
 
 test('host plan: escrow is only mentioned when the chain confirms a locked reward', () => {

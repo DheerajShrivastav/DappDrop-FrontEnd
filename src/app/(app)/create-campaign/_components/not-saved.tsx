@@ -48,7 +48,7 @@ export function NotSaved({
           {isSaving ? 'Saving…' : 'Try again'}
         </Button>
         <p className="text-[0.8125rem] leading-relaxed text-ink-2">
-          This only repeats the saving. It sends no transaction and costs no gas. Keep this page open until it’s done.
+          This only repeats the saving. It sends no transaction and costs no gas.
         </p>
       </div>
     </section>

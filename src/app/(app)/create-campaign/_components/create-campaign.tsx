@@ -68,12 +68,18 @@ import {
   depositERC721Rewards,
   depositERC1155Rewards,
   getLatestBlockTimestamp,
-  getCampaignById,
+  createdCampaignId,
+  setupConfirmed,
+  SetupStopped,
+  type SendSetupTx,
+  type SetupTx,
   quoteProtocolFee,
   getWalletBrowserProvider,
 } from '@/lib/web3-service'
 import { generateCampaign } from '@/ai/flows/generate-campaign-flow'
 import type { GenerationErrorCategory } from '@/ai/flows/generate-campaign.errors'
+import { describeContractError } from '@/lib/contract-errors'
+import { browserStorage, walletDraftKey } from '@/lib/unfinished-campaign'
 import { DEPLOYMENT_CHAIN } from '@/lib/deployment-chain'
 import { claims } from '@/config/claims'
 import { formatFeeBps, platformFeeLine } from '@/lib/protocol-fee'
@@ -96,11 +102,14 @@ import {
 import { AiDraftPanel, type GenerationError } from './ai-draft'
 import { campaignSaves, campaignTasks, nftDepositSave, nftItems, sendSaves, type CampaignSave, type UnsavedPart } from './campaign-save'
 import { DraftNotice } from './draft-notice'
-import { browserStorage, deleteDraft, draftKey, readDraft, type DraftContent } from './draft-store'
+import { deleteDraft, readDraft, type DraftContent } from './draft-store'
 import { GoLiveChecklist } from './go-live'
 import { HostGate, type HostGatePreview } from './host-gate'
 import { NotSaved } from './not-saved'
 import { TaskSummaryRow } from './task-summary-row'
+import { SETUP_WAIT, SetupNotice, type SetupState } from './setup-notice'
+import { checkSetup, isDone, isRewardLocked, nftBatches, stepsLeft, type Setup, type SetupCheck, type SetupStep } from './setup-progress'
+import { runAlone, setupReads } from './setup-reads'
 import type { BotConfig } from './task-editor'
 import { RailPanels, WizardRail, WizardRailDisclosure } from './wizard-rail'
 import { useDraftAutosave } from './use-draft-autosave'
@@ -117,7 +126,7 @@ const TaskEditor = dynamic(() => import('./task-editor').then((m) => m.TaskEdito
 /**
  * /create-campaign: the host gate, then the campaign wizard (08-site phase 2, app-design §2.4–2.5).
  * Moved here from page.tsx (a page can't take props) so the dev fixture can render wallet-only
- * states. The create / fund / resume logic is the page's, unchanged; the view is Monolith.
+ * states. What the setup has done, and what it still needs, is in setup-progress.ts.
  */
 
 export type WizardWallet = {
@@ -146,12 +155,11 @@ export type WizardFixture = {
   aiPrompt?: string
   generating?: boolean
   generationError?: GenerationError
-  campaignCreated?: boolean
-  pendingFunded?: boolean
+  /** How far the campaign's setup is, once it has started. */
+  setup?: Setup
+  setupState?: SetupState
   phase?: 'form' | 'created'
-  createdCampaignId?: string
   unsaved?: UnsavedPart[]
-  submittedEndDate?: Date
   /** Press Continue once on mount (shows the inline errors and the summary). */
   continueOnMount?: boolean
   /** Collapse the first n tasks. */
@@ -219,6 +227,14 @@ const EMPTY_FORM: DraftContent['values'] = {
 }
 const NO_NFTS: NftRow[] = [{ id: '', qty: '1' }]
 
+/** How often a transaction that isn't confirmed yet is looked up again. */
+const CONFIRM_POLL_MS = 6000
+/** The transactions that finish a step; the others (an approval, the token, the points) can be sent again. */
+const finishes = (tx: SetupTx, step: SetupStep) => tx === step || (tx === 'deposit' && step.startsWith('nfts:'))
+/** It failed or was refused, so it isn't on the blockchain and won't be. */
+const didntHappen = (error: unknown) =>
+  ['revert', 'rejected', 'gas'].includes(describeContractError(error).kind) || (error as { code?: string })?.code === 'TRANSACTION_REPLACED'
+
 /** Delete an uploaded cover that no campaign uses. The server checks that this wallet uploaded it. */
 function deleteUpload({ url, token }: UploadedImage) {
   fetch('/api/uploadthing/cleanup', {
@@ -244,7 +260,7 @@ export function CreateCampaign({ wallet, fixture }: { wallet: WizardWallet; fixt
 type WizardProps = { wallet: WizardWallet; fixture?: WizardFixture; owner: string | null; onReload: () => void; onCreating: (isCreating: boolean) => void }
 
 function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
-  const storageKey = owner && (!fixture || fixture.keepDraft) ? draftKey({ chainId: config.chainId, contract: config.campaignFactoryAddress, wallet: owner }) : null
+  const storageKey = owner && (!fixture || fixture.keepDraft) ? walletDraftKey(owner) : null
   const [{ draft: restored, expired }] = useState(() => (storageKey ? readDraft(browserStorage(), storageKey) : { draft: null, expired: null }))
   // The Schedule field's input model. `dates` (what the schema validates and submit sends) is
   // always DERIVED from this via scheduleToDates — never edited directly — so the field, the
@@ -254,11 +270,11 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
   // Time has passed since: a start that's gone by now would move, or the end is too close.
   const [restoredDatesFit] = useState(() => {
     const now = new Date()
-    return !restored || (!scheduledStartWillMove(schedule, now) && campaignDatesSchema.safeParse(scheduleToDates(schedule, now)).success)
+    return !restored || !!restored.setup || (!scheduledStartWillMove(schedule, now) && campaignDatesSchema.safeParse(scheduleToDates(schedule, now)).success)
   })
   // Step 0 ("Generate with AI") is now a panel on Details, so the wizard opens on step 1. A restored
-  // draft opens where it was, but not on Review: the reward token is checked on the way there.
-  const [step, setStep] = useState(fixture?.step ?? (restored && restoredDatesFit ? Math.min(restored.step, 3) : 1))
+  // draft opens where it was; one whose campaign is being set up, on Review.
+  const [step, setStep] = useState(fixture?.step ?? (restored?.setup ? 4 : restored && restoredDatesFit ? restored.step : 1))
   const [aiOpen, setAiOpen] = useState(fixture?.aiOpen ?? !(restored?.values.title || restored?.values.description))
   const [isLoading, setIsLoading] = useState(false)
   const [isGenerating, setIsGenerating] = useState(fixture?.generating ?? false)
@@ -276,37 +292,20 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
   } | null>(fixture?.generationError ?? null)
   const [aiPrompt, setAiPrompt] = useState(fixture?.aiPrompt ?? restored?.aiPrompt ?? '')
   const [uploadedImage, setUploadedImage] = useState<(UploadedImage & { wallet: string | null }) | null>(restored?.cover ? { ...restored.cover, wallet: owner } : null)
-  const [campaignCreated, setCampaignCreated] = useState(fixture?.campaignCreated ?? false)
   // v0.6.0 Draft flow: creation is a multi-tx sequence (createCampaign -> batchAddTasks ->
   // configureERC20Reward -> fund -> setMaxParticipants), always landing in Draft. Opening is
   // a SEPARATE, explicit action gated by the go-live checklist below (FR-H6).
   const [wizardPhase, setWizardPhase] = useState<'form' | 'created'>(fixture?.phase ?? 'form')
-  const [createdCampaignId, setCreatedCampaignId] = useState<string | null>(fixture?.createdCampaignId ?? null)
+  // How far the setup is (setup-progress.ts), noted in the draft before and after each transaction, so
+  // a retry or a refresh carries on from there and nothing is sent twice. The ref has it straight away.
+  const [setup, setSetup] = useState<Setup | null>(restored?.setup ?? fixture?.setup ?? null)
+  const setupRef = useRef(setup)
+  const [setupState, setSetupState] = useState<SetupState>(fixture?.setupState ?? (restored?.setup ? 'checking' : 'ok'))
+  const campaignId = setup?.campaignId ?? null
+  const campaignCreated = campaignId !== null
   // What the last step couldn't save. The campaign can't be opened from here until it's empty.
   const [unsaved, setUnsaved] = useState<UnsavedPart[]>(fixture?.unsaved ?? [])
   const [creationProgress, setCreationProgress] = useState<string | null>(null)
-  // Resume state (FR-H7, re-enterable wizard): persisted the MOMENT each on-chain step
-  // succeeds, not just held in a local variable — if a LATER step in the sequence fails
-  // (funding is a common rejection point: the host declines the approve/fund tx in their
-  // wallet), retrying onSubmit must resume from the first step that hasn't succeeded, never
-  // re-run createDraftCampaign (which would create a SECOND on-chain campaign and
-  // orphan the first, half-configured one).
-  const [pendingCampaignId, setPendingCampaignId] = useState<string | null>(null)
-  // The endTime actually submitted on-chain. Kept separate from the `dates` form value, which is
-  // derived from "now" and would drift if read after creation — the go-live expiry warning must
-  // compare against the real on-chain end, not a re-derived one.
-  const [submittedEndDate, setSubmittedEndDate] = useState<Date | null>(fixture?.submittedEndDate ?? null)
-  const [pendingTasksAdded, setPendingTasksAdded] = useState(fixture?.campaignCreated ?? false)
-  const [pendingFunded, setPendingFunded] = useState(fixture?.pendingFunded ?? false)
-  const [pendingTiersSet, setPendingTiersSet] = useState(false)
-  const [pendingDeposited, setPendingDeposited] = useState(false)
-  const [pendingCapSet, setPendingCapSet] = useState(false)
-  // What was actually escrowed, captured when funding/deposit succeeds. A retry must configure
-  // tiers against THIS token and its decimals, never against whatever the form holds by then.
-  const [fundedReward, setFundedReward] = useState<{
-    tokenAddress: string
-    decimals?: number
-  } | null>(null)
   const [feeEnabled, setFeeEnabled] = useState(false)
   // The fee module's rate in bps (src/lib/protocol-fee.ts). Starts from the address book: with no
   // fee module configured it's 0 ("None during beta") until the live read says otherwise.
@@ -323,13 +322,12 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
     setUploadedImage(image && { ...image, wallet: address })
   }
   const uploadedImageRef = useRef<UploadedImage | null>(null)
-  const campaignCreatedRef = useRef(false)
 
   const form = useForm<CampaignFormValues>({
     resolver: zodResolver(campaignSchema),
     defaultValues: {
       ...(restored?.values ?? EMPTY_FORM),
-      dates: scheduleToDates(schedule, new Date()),
+      dates: scheduleToDates(campaignCreated ? emptySchedule : schedule, new Date()),
       ...fixture?.values,
     },
     mode: 'onChange',
@@ -356,38 +354,23 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
   const scoreTiersWatched = form.watch('reward.scoreTiers')
   const taskPointsWatched = form.watch('reward.taskPoints')
   const humanityGatedWatched = form.watch('humanityGated')
-  // (3) Safety net: if the go-live step is reached without the submitted end in state, read the
-  // real endTime from chain rather than re-deriving it from the schedule.
-  useEffect(() => {
-    if (wizardPhase !== 'created' || !createdCampaignId || submittedEndDate) return
-    let cancelled = false
-    getCampaignById(createdCampaignId)
-      .then((c) => {
-        if (!cancelled && c) setSubmittedEndDate(c.endDate)
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-    }
-  }, [wizardPhase, createdCampaignId, submittedEndDate])
-
   const applySchedule = (next: ScheduleState) => {
     setSchedule(next)
     form.setValue('dates', scheduleToDates(next, new Date()), { shouldValidate: true, shouldDirty: true })
   }
   // "As soon as it's created" and preset durations are relative to NOW, so `dates` goes stale
   // while the tab sits open. Re-derive every minute; Next and submit re-derive again anyway.
-  // Stops once the campaign exists: its start/end are then fixed on-chain, and re-deriving would
-  // make `dates` describe a campaign that was never submitted.
+  // Once the campaign exists its start/end are fixed on-chain (`setup`) and nothing reads `dates`:
+  // it only has to stay valid, or finishing the setup of a short campaign would be refused.
   useEffect(() => {
-    if (campaignCreated) return
+    if (campaignCreated) form.setValue('dates', scheduleToDates(emptySchedule, new Date()))
     const t = setInterval(() => {
-      form.setValue('dates', scheduleToDates(schedule, new Date()), {
+      form.setValue('dates', scheduleToDates(campaignCreated ? emptySchedule : schedule, new Date()), {
         shouldValidate: Boolean(form.formState.errors.dates),
       })
     }, 60_000)
     return () => clearInterval(t)
-  }, [schedule, form, campaignCreated])
+  }, [schedule, form, campaignCreated, emptySchedule])
   const tasks = form.watch('tasks')
 
   // --- Rewards step: token pre-flight, real symbol, tier totals, fee quote ---------------------
@@ -422,12 +405,11 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
       ? tokenCheck.result
       : null
   const tokenSymbol = rewardToken?.symbol ?? 'tokens'
-  // Reward locks after a partial create (see fundedReward). The payout method locks as soon as
-  // the campaign exists.
-  const rewardLocked = pendingFunded || pendingDeposited
+  // The reward is fixed once any of it is locked. The payout method, as soon as the campaign exists.
+  const rewardLocked = isRewardLocked(setup)
   const settlementLocked = campaignCreated
-  const tiersEditable = rewardType === 'ERC20' && settlementMode !== 'MERKLE' && !pendingTiersSet
-  const minStep = !campaignCreated ? 1 : !rewardLocked || tiersEditable ? 3 : 4
+  const tiersEditable = rewardType === 'ERC20' && settlementMode !== 'MERKLE' && !isDone(setup, 'tiers')
+  const minStep = setupState !== 'ok' ? 4 : !campaignCreated ? 1 : !rewardLocked || tiersEditable ? 3 : 4
   const payoutLabel =
     settlementMode === 'RANK_TIERED'
       ? 'Ranked'
@@ -530,9 +512,9 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
     storageKey,
     () => {
       const { dates: _, ...values } = form.getValues()
-      return { step, aiPrompt, schedule, values, nftRows, cover: uploadedImage && { url: uploadedImage.url, token: uploadedImage.token } }
+      return { step, aiPrompt, schedule, values, nftRows, cover: uploadedImage && { url: uploadedImage.url, token: uploadedImage.token }, setup: setupRef.current }
     },
-    { step: 1, aiPrompt: '', schedule: emptySchedule, values: EMPTY_FORM, nftRows: NO_NFTS, cover: null },
+    { step: 1, aiPrompt: '', schedule: emptySchedule, values: EMPTY_FORM, nftRows: NO_NFTS, cover: null, setup: null },
     !!restored,
   )
   const { queue: queueDraft } = draft
@@ -547,6 +529,7 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
       deleteDraft(browserStorage(), storageKey)
     }
     if (!restoredDatesFit) form.trigger('dates')
+    if (restored?.setup) checkProgress()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -567,22 +550,25 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
     saves.map(saveKey).forEach((key) => failed.has(key) || savedRef.current.add(key))
     return notSaved
   }
-  const toastCreated = (campaignId: string) =>
+  /** Everything is sent and saved, so the draft is no longer needed. */
+  const finished = () => {
+    draft.discard()
     toast({
       title: 'Campaign created',
-      description: `Campaign ${campaignId} is funded and ready. Open it when you’re ready to go live.`,
+      description: `Campaign ${setupRef.current?.campaignId} is funded and ready. Open it when you’re ready to go live.`,
     })
+  }
   const retrySave = async () => {
     setIsLoading(true)
     const notSaved = await save(unsaved)
     setIsLoading(false)
     setUnsaved(notSaved)
-    if (notSaved.length === 0) toastCreated(createdCampaignId!)
+    if (notSaved.length === 0) finished()
     else toast({ variant: 'destructive', title: 'Not saved yet', description: notSaved[0].reason })
   }
-  // Only this page still has what isn't saved, the AI draft being written or the setup that's
-  // running, so ask before closing or reloading it.
-  const wouldLose = unsaved.length > 0 || isGenerating || isLoading
+  // Ask before closing or reloading while the AI draft is written, the setup runs, or details that
+  // aren't saved are only on this page.
+  const wouldLose = isGenerating || isLoading || (unsaved.length > 0 && !draft.isKept)
   useEffect(() => {
     if (!wouldLose) return
     const ask = (e: BeforeUnloadEvent) => e.preventDefault()
@@ -590,157 +576,175 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
     return () => window.removeEventListener('beforeunload', ask)
   }, [wouldLose])
 
-  // v0.6.0 Draft flow (FR-H2..H6): createCampaign -> batchAddTasks -> save the details and task
-  // settings -> configureERC20Reward -> fundCampaignERC20 -> setMaxParticipants (optional). Always lands in Draft — opening is
-  // a separate, explicit step gated by the go-live checklist (see wizardPhase==='created').
+  // --- The setup: several transactions, noted one by one -----------------------------------------
+  const noteSetup = (next: Setup | null) => {
+    if (JSON.stringify(next) === JSON.stringify(setupRef.current)) return
+    setupRef.current = next
+    setSetup(next)
+    draft.saveOver()
+  }
+
+  /** Ask the blockchain how far the setup is. False when it can't go on yet; the notice says why. */
+  const checkProgress = async (): Promise<boolean> => {
+    const current = setupRef.current
+    if (!current || !owner || !storageKey) return true
+    let result: SetupCheck
+    try {
+      result = await checkSetup(current, form.getValues(), setupReads(owner))
+    } catch (e) {
+      console.warn('Could not check the campaign on the blockchain:', e)
+      setSetupState('unreadable')
+      return false
+    }
+    // Something else was noted while this was being read.
+    if (setupRef.current !== current) return false
+    if (result.state === 'over') {
+      // Cancelled: what's filled in can be used for a new campaign. Opened: there's nothing to finish.
+      const isCancelled = result.status === 'Cancelled'
+      toast({
+        title: `Campaign ${current.campaignId} is ${isCancelled ? 'cancelled' : 'already open'}`,
+        description: isCancelled ? 'What you filled in is still here, for a new campaign.' : 'This form is for a new campaign.',
+      })
+      if (isCancelled) noteSetup(null)
+      else draft.discard()
+      onReload()
+      return false
+    }
+    if (result.state !== 'ready') {
+      setSetupState(result.state)
+      return false
+    }
+    // The locked token is what the tiers are set for, whatever the form says.
+    if (result.lockedToken && result.lockedToken.toLowerCase() !== form.getValues('reward.tokenAddress')?.toLowerCase()) {
+      form.setValue('reward.tokenAddress', result.lockedToken as `0x${string}`)
+    }
+    noteSetup(result.setup)
+    setSetupState('ok')
+    return true
+  }
+  const checkAgain = () => {
+    setSetupState('checking')
+    checkProgress()
+  }
+  useEffect(() => {
+    if (setupState !== 'confirming' || fixture) return
+    const t = setInterval(checkProgress, CONFIRM_POLL_MS)
+    return () => clearInterval(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [setupState])
+  /** The host says the wallet never sent it. */
+  const notSent = () => {
+    const { campaignId: known, ...rest } = setupRef.current!
+    noteSetup(known ? { ...rest, campaignId: known, sending: null } : null)
+    setSetupState('ok')
+  }
+
+  // Leaving the page stops the setup before the next question to the wallet.
+  const hasLeft = useRef(false)
+  useEffect(() => {
+    hasLeft.current = false
+    return () => {
+      hasLeft.current = true
+    }
+  }, [])
+  const sendFor =
+    (step: SetupStep): SendSetupTx =>
+    async (tx, request) => {
+      if (hasLeft.current) throw new SetupStopped()
+      if (!finishes(tx, step)) return setupConfirmed(await request())
+      const note = (change: Partial<Setup>) => noteSetup({ ...setupRef.current!, ...change })
+      note({ sending: { step } })
+      try {
+        const sent = await request()
+        note({ sending: { step, hash: sent.hash } })
+        const receipt = await setupConfirmed(sent)
+        note({ ...(step === 'create' && { campaignId: createdCampaignId(receipt) }), done: [...setupRef.current!.done, step], sending: null })
+        return receipt
+      } catch (e) {
+        if (didntHappen(e)) step === 'create' ? noteSetup(null) : note({ sending: null })
+        throw e
+      }
+    }
+
+  /** Only a definite "no" stops the host: each one would otherwise be refused after the campaign exists. */
+  const rewardProblem = (): { title: string; description: string } | null => {
+    // Once it's locked the token is fixed, and its amount has already left the wallet.
+    if (rewardType === 'None' || rewardLocked) return null
+    if (tokenCheck.status === 'checking') return { title: 'Still checking the token', description: 'Give it a second, then continue.' }
+    return tokenStatus?.blocking ? { title: 'Fix the reward before continuing', description: tokenStatus.blocking } : null
+  }
+
   const onSubmit = async (data: CampaignFormValues) => {
-    if (!isConnected || !address) {
-      toast({
-        variant: 'destructive',
-        title: 'Connect your wallet first',
-        description: 'Connect the wallet you host with to create a campaign.',
-      })
-      return
-    }
-    if (data.reward.type === 'None') {
-      toast({
-        variant: 'destructive',
-        title: 'Not available yet',
-        description: 'Off-chain rewards are coming in a later phase — choose ERC20 or NFT for now.',
-      })
-      return
-    }
+    const stop = (title: string, description: string) => toast({ variant: 'destructive', title, description })
+    if (!isConnected || !address) return stop('Connect your wallet first', 'Connect the wallet you host with to create a campaign.')
+    if (address !== owner) return stop('Switch back to your other wallet', `Only ${owner} can finish setting up this campaign.`)
+    if (data.reward.type === 'None') return stop('Not available yet', 'Off-chain rewards are coming in a later phase — choose ERC20 or NFT for now.')
+    if (draft.changedElsewhere) return stop('Changed in another tab', 'Choose which draft to use at the top of the page first.')
+    const problem = rewardProblem()
+    if (problem) return stop(problem.title, problem.description)
+
+    setIsLoading(true)
+    const wasFree = await runAlone(`${storageKey}:setup`, () => runSetup(data))
+    if (!wasFree) stop('Already being set up', 'Another tab is setting up this campaign. Finish it there.')
+    setCreationProgress(null)
+    setIsLoading(false)
+  }
+
+  // createCampaign -> batchAddTasks -> save the details and task settings -> lock the reward -> tiers
+  // -> participant cap -> save what's left. Always lands in Draft: opening is a separate, explicit
+  // step gated by the go-live checklist (see wizardPhase==='created'). Steps that are done are skipped.
+  const runSetup = async (data: CampaignFormValues) => {
     // The details and the task settings (Discord server, Telegram chat, payment terms) are saved
     // host-only, which needs a wallet sign-in session. Get it BEFORE the first transaction:
     // finding out after the campaign exists would leave it with tasks nobody can verify.
-    setIsLoading(true)
     setCreationProgress('Checking your sign-in…')
     try {
       await ensureSession(getWalletBrowserProvider(), address)
     } catch (e) {
-      setIsLoading(false)
-      setCreationProgress(null)
-      toast({
-        variant: 'destructive',
-        title: 'Sign in with your wallet first',
-        description: `${(e as Error).message} Nothing was sent.`,
-      })
+      toast({ variant: 'destructive', title: 'Sign in with your wallet first', description: `${(e as Error).message} Nothing was sent.` })
       return
     }
-
-    // Resume from wherever a PRIOR attempt left off (FR-H7) — never re-run
-    // createDraftCampaign once a campaign already exists on-chain for this
-    // wizard session, or a retry after e.g. a rejected funding tx would create a second,
-    // independent campaign and orphan the first, half-configured one.
-    let campaignId: string | null = pendingCampaignId
-    // Decimals the funding step read on-chain in THIS submit (it throws rather than guess).
-    let fundedDecimals: number | undefined
-    // The Rewards inputs are locked once funded, so this only trips if that lock is bypassed —
-    // but configuring tiers for a different token than the escrowed one must never happen.
-    if (
-      fundedReward &&
-      fundedReward.tokenAddress.toLowerCase() !== (data.reward.tokenAddress || '').toLowerCase()
-    ) {
-      toast({
-        variant: 'destructive',
-        title: 'Reward doesn’t match what was funded',
-        description: `This campaign was funded with ${fundedReward.tokenAddress}, so its reward can’t switch to a different token. Nothing was sent.`,
-      })
-      return
+    if (setupRef.current) {
+      setCreationProgress('Checking what’s done…')
+      if (!(await checkProgress())) return
     }
+    const { reward } = data
+    const left = (step: SetupStep) => stepsLeft(setupRef.current, data).includes(step)
     try {
-      if (!campaignId) {
-        // The contract checks startTime against the block the tx is MINED in. Resolve against
-        // the latest block's timestamp (not Date.now() — a skewed local clock is exactly how a
-        // "future" start ends up in the chain's past), moving any start closer than
-        // START_BUFFER_SEC out. Then re-check the duration with that effective start: moving the
-        // start later can push a campaign under 1 hour, and that must stop here, before any tx,
-        // rather than revert on-chain.
-        let chainNow: number
-        try {
-          chainNow = await getLatestBlockTimestamp()
-        } catch {
-          toast({
-            variant: 'destructive',
-            title: 'Could not check the network time',
-            description: 'We couldn’t read the current block time, so nothing was submitted. Check your connection and try again.',
-          })
-          return
-        }
-        // Re-derive from the Schedule input against CHAIN time: "as soon as it's created" and
-        // preset durations are relative to now, and `data.dates` was derived from the local clock
-        // whenever it last refreshed. (The go-live step reads submittedEndDate, set below once
-        // the campaign exists — not this form value.)
-        const submittedDates = scheduleToDates(schedule, new Date(chainNow * 1000))
-        form.setValue('dates', submittedDates)
-        const timing = resolveCampaignTiming({
-          pickedStart: Math.floor(submittedDates.from.getTime() / 1000),
-          end: Math.floor(submittedDates.to.getTime() / 1000),
-          chainNow,
-        })
-        const timingError = campaignTimingMessage(timing)
-        if (timingError) {
-          toast({ variant: 'destructive', title: 'Adjust the campaign dates', description: timingError })
-          // Send the host back to where the dates live and surface the same message inline.
-          setStep(1)
-          form.setError('dates', { type: 'custom', message: timingError })
-          return
-        }
-        const { startTime, endTime } = timing
-
+      if (left('create')) {
+        const timing = await resolveTiming()
+        if (!timing) return
         setCreationProgress('Creating the campaign…')
-        campaignId = await createDraftCampaign({ title: data.title, startTime, endTime })
-        // Persist IMMEDIATELY — this on-chain campaign now exists regardless of whether
-        // any later step in this same submit succeeds.
-        setPendingCampaignId(campaignId)
-        setCampaignCreated(true)
-        // From here the form belongs to that campaign: kept, it would create a second one.
-        draft.discard()
-        setSubmittedEndDate(new Date(timing.endTime * 1000))
+        noteSetup({ campaignId: null, ...timing, done: [], sending: null })
+        await createDraftCampaign({ title: data.title, ...timing }, sendFor('create'))
       }
+      const campaignId = setupRef.current!.campaignId!
 
-      if (!pendingTasksAdded) {
+      if (left('tasks')) {
         setCreationProgress('Adding the tasks…')
-        await addDraftTasks(campaignId, campaignTasks(data))
-        setPendingTasksAdded(true)
+        await addDraftTasks(campaignId, campaignTasks(data), sendFor('tasks'))
       }
 
-      // Saved now, not only at the end: the reward takes a few more wallet confirmations, and this
-      // page may be closed before they're done. What doesn't go through is sent again as the last step.
+      // Saved now, not only at the end: the reward takes a few more wallet confirmations, and the host
+      // may not come back to finish them. What doesn't go through is sent again as the last step.
       const details = campaignSaves({ campaignId, data, cover })
       setCreationProgress('Saving campaign details…')
       await save(details)
 
-      if (data.reward.type === 'ERC20' && !pendingFunded) {
+      // The token as it's locked: checkProgress may have corrected it.
+      const tokenAddress = form.getValues('reward.tokenAddress') || ''
+      let decimals: number | undefined
+      if (reward.type === 'ERC20' && left('fund')) {
         setCreationProgress('Configuring and funding the reward pool…')
-        const funded = await configureAndFundERC20Reward(
-          campaignId,
-          data.reward.tokenAddress,
-          data.reward.amount,
-        )
-        fundedDecimals = funded.decimals
-        setFundedReward({ tokenAddress: data.reward.tokenAddress, decimals: funded.decimals })
-        setPendingFunded(true)
+        ;({ decimals } = await configureAndFundERC20Reward(campaignId, tokenAddress, reward.amount, sendFor('fund')))
       }
 
-      if (data.reward.type === 'ERC20' && data.reward.settlementMode !== 'MERKLE' && !pendingTiersSet) {
-        setCreationProgress(
-          data.reward.settlementMode === 'RANK_TIERED'
-            ? 'Configuring rank tiers…'
-            : 'Configuring score tiers and task points…',
-        )
-        // Decimals scale every tier amount, so they're never guessed: a failed read used to fall
-        // back to 18, silently mis-scaling a 6-decimal token's tiers by 10^12. Use a value already
-        // read for this exact token (this submit's funding step, then the Rewards-step
-        // pre-flight), else read it now; if nothing is available, stop before any tier tx. The
-        // pre-flight matters on a retry, where funding is skipped and this is the only read.
-        const decimals =
-          fundedDecimals ??
-          fundedReward?.decimals ??
-          rewardToken?.decimals ??
-          (await getERC20TokenInfo(data.reward.tokenAddress))?.decimals
+      if (reward.type === 'ERC20' && left('tiers')) {
+        const isRanked = reward.settlementMode === 'RANK_TIERED'
+        setCreationProgress(isRanked ? 'Configuring rank tiers…' : 'Configuring score tiers and task points…')
+        // Decimals scale every tier amount, so they're never guessed: read from this exact token, or stop.
+        decimals ??= (await getERC20TokenInfo(tokenAddress))?.decimals
         if (decimals === undefined) {
-          setCreationProgress(null)
           toast({
             variant: 'destructive',
             title: 'Couldn’t read the token’s decimals',
@@ -749,67 +753,90 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
           })
           return
         }
-        if (data.reward.settlementMode === 'RANK_TIERED') {
-          await configureRankTiers(campaignId, sortRankTiers(data.reward.rankTiers || []), decimals)
+        if (isRanked) {
+          await configureRankTiers(campaignId, sortRankTiers(reward.rankTiers || []), decimals, sendFor('tiers'))
         } else {
-          await configureScoreTiers(campaignId, sortScoreTiers(data.reward.scoreTiers || []), decimals)
-          // Points align 1:1 with the ORIGINAL tasks array by index — the auto-injected
-          // HUMANITY_VERIFICATION task (if any) is appended after it and correctly gets no
-          // points entry (a gating check shouldn't contribute to score).
-          const pointsEntries = (data.reward.taskPoints || [])
-            .map((points, taskIndex) => ({ taskIndex, points }))
-            .filter((p) => p.points > 0)
-          if (pointsEntries.length > 0) {
-            await configureTaskPoints(campaignId, pointsEntries)
-          }
+          // Every task the host added, 0 included: a value sent by an earlier try is replaced. Not the
+          // verified-human task that's added after them: a check that lets people in earns no points.
+          const points = data.tasks.map((_, taskIndex) => ({ taskIndex, points: Number(reward.taskPoints?.[taskIndex]) || 0 }))
+          await configureTaskPoints(campaignId, points, sendFor('tiers'))
+          await configureScoreTiers(campaignId, sortScoreTiers(reward.scoreTiers || []), decimals, sendFor('tiers'))
         }
-        setPendingTiersSet(true)
       }
 
-      if (data.reward.type === 'ERC721' && !pendingDeposited) {
-        setCreationProgress('Depositing NFTs…')
-        const { ids, amounts } = nftItems(data.reward)
-        // Contract caps deposits at 100/call — batch larger sets transparently.
-        const BATCH = 100
-        for (let i = 0; i < ids.length; i += BATCH) {
-          const idBatch = ids.slice(i, i + BATCH)
-          const amountBatch = amounts.slice(i, i + BATCH)
-          setCreationProgress(`Depositing NFTs (${i + idBatch.length}/${ids.length})…`)
-          if (data.reward.nftStandard === 'ERC1155') {
-            await depositERC1155Rewards(campaignId, data.reward.tokenAddress, idBatch, amountBatch)
-          } else {
-            await depositERC721Rewards(campaignId, data.reward.tokenAddress, idBatch)
-          }
+      if (reward.type === 'ERC721') {
+        const batches = nftBatches(reward)
+        for (const [i, { step, ids, amounts }] of batches.entries()) {
+          if (!left(step)) continue
+          setCreationProgress(batches.length > 1 ? `Depositing NFTs (part ${i + 1} of ${batches.length})…` : 'Depositing NFTs…')
+          if (reward.nftStandard === 'ERC1155') await depositERC1155Rewards(campaignId, reward.tokenAddress, ids, amounts, sendFor(step))
+          else await depositERC721Rewards(campaignId, reward.tokenAddress, ids, sendFor(step))
         }
-        setFundedReward({ tokenAddress: data.reward.tokenAddress })
-        setPendingDeposited(true)
-        await save([nftDepositSave(campaignId, data.reward)])
+        details.push(nftDepositSave(campaignId, reward))
+        await save(details)
       }
 
-      if (data.maxParticipants && Number(data.maxParticipants) > 0 && !pendingCapSet) {
+      if (left('cap')) {
         setCreationProgress('Setting participant cap…')
-        await setCampaignMaxParticipantsOnChain(
-          campaignId,
-          Number(data.maxParticipants),
-        )
-        setPendingCapSet(true)
+        await setCampaignMaxParticipantsOnChain(campaignId, Number(data.maxParticipants), sendFor('cap'))
       }
 
       setCreationProgress('Saving campaign details…')
-      const notSaved = await save(data.reward.type === 'ERC721' ? [...details, nftDepositSave(campaignId, data.reward)] : details)
+      const notSaved = await save(details)
       setUnsaved(notSaved)
-      setCreatedCampaignId(campaignId)
       setWizardPhase('created')
-      setCreationProgress(null)
-      if (notSaved.length === 0) toastCreated(campaignId)
+      if (notSaved.length === 0) finished()
     } catch (e) {
-      setCreationProgress(null)
-      // Error toast is already shown by the underlying web3-service call. An uploaded image stays:
+      // Why it failed is already shown by the underlying web3-service call. An uploaded image stays:
       // the form still shows it, and clicking Create again uses it.
-    } finally {
-      setIsLoading(false)
+      if (e instanceof SetupStopped) {
+        toast({ title: 'The setup is paused', description: 'You left the page, so nothing more was sent. Open “New campaign” to finish it.' })
+      } else if (setupRef.current?.sending) {
+        await checkProgress()
+      }
     }
   }
+
+  /** The start and end to create the campaign with (unix seconds), or null when they don't work. */
+  const resolveTiming = async (): Promise<{ startTime: number; endTime: number } | null> => {
+    // The contract checks startTime against the block the tx is MINED in. Resolve against
+    // the latest block's timestamp (not Date.now() — a skewed local clock is exactly how a
+    // "future" start ends up in the chain's past), moving any start closer than
+    // START_BUFFER_SEC out. Then re-check the duration with that effective start: moving the
+    // start later can push a campaign under 1 hour, and that must stop here, before any tx,
+    // rather than revert on-chain.
+    let chainNow: number
+    try {
+      chainNow = await getLatestBlockTimestamp()
+    } catch {
+      toast({
+        variant: 'destructive',
+        title: 'Could not check the network time',
+        description: 'We couldn’t read the current block time, so nothing was submitted. Check your connection and try again.',
+      })
+      return null
+    }
+    // Re-derive from the Schedule input against CHAIN time: "as soon as it's created" and
+    // preset durations are relative to now, and the form's `dates` were derived from the local
+    // clock whenever they last refreshed.
+    const submittedDates = scheduleToDates(schedule, new Date(chainNow * 1000))
+    form.setValue('dates', submittedDates)
+    const timing = resolveCampaignTiming({
+      pickedStart: Math.floor(submittedDates.from.getTime() / 1000),
+      end: Math.floor(submittedDates.to.getTime() / 1000),
+      chainNow,
+    })
+    const timingError = campaignTimingMessage(timing)
+    if (timingError) {
+      toast({ variant: 'destructive', title: 'Adjust the campaign dates', description: timingError })
+      // Send the host back to where the dates live and surface the same message inline.
+      setStep(1)
+      form.setError('dates', { type: 'custom', message: timingError })
+      return null
+    }
+    return { startTime: timing.startTime, endTime: timing.endTime }
+  }
+
   useEffect(() => {
     uploadedImageRef.current = uploadedImage
   }, [uploadedImage])
@@ -826,11 +853,8 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
     }
   }, [step, wizardPhase])
 
-  useEffect(() => {
-    campaignCreatedRef.current = campaignCreated
-  }, [campaignCreated])
-
-  useEffect(() => onCreating(isLoading || campaignCreated), [onCreating, isLoading, campaignCreated])
+  // Another wallet's form may only take this one's place when this one can be found again.
+  useEffect(() => onCreating(isLoading || (campaignCreated && !draft.isKept)), [onCreating, isLoading, campaignCreated, draft.isKept])
 
   // Leaving without creating the campaign, in a browser that doesn't keep the draft: delete the
   // image that was uploaded for it. Refs, because this has to see the latest values, not the ones
@@ -838,12 +862,13 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
   const { kept: draftKept } = draft
   useEffect(() => {
     return () => {
-      if (!campaignCreatedRef.current && !draftKept.current && uploadedImageRef.current) deleteUpload(uploadedImageRef.current)
+      if (!setupRef.current && !draftKept.current && uploadedImageRef.current) deleteUpload(uploadedImageRef.current)
     }
   }, [draftKept])
 
   const startOver = () => {
-    if (cover) deleteUpload(cover)
+    // Once there's a campaign, the image may be its cover.
+    if (cover && !setup) deleteUpload(cover)
     uploadedImageRef.current = null
     draft.discard()
     onReload()
@@ -889,19 +914,11 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
       }, 50)
       return
     }
-    // The token pre-flight lives outside the schema (it's async, on-chain). Only definite
-    // negatives stop the host — each one would otherwise revert AFTER createCampaign has mined.
-    // Skipped once funded: the token is fixed by then, and the balance check would wrongly fail
-    // because the pool has already left the host's wallet.
-    if (step === 3 && rewardType !== 'None' && !rewardLocked) {
-      if (tokenCheck.status === 'checking') {
-        toast({ title: 'Still checking the token', description: 'Give it a second, then continue.' })
-        return
-      }
-      if (tokenStatus?.blocking) {
-        toast({ variant: 'destructive', title: 'Fix the reward before continuing', description: tokenStatus.blocking })
-        return
-      }
+    // The token pre-flight lives outside the schema (it's async, on-chain).
+    const problem = step === 3 ? rewardProblem() : null
+    if (problem) {
+      toast({ variant: 'destructive', ...problem })
+      return
     }
     setStep((s) => s + 1)
   }
@@ -1080,7 +1097,7 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
     )
   }
 
-  const created = step === 4 && wizardPhase === 'created' && !!createdCampaignId
+  const created = step === 4 && wizardPhase === 'created' && campaignCreated
   const notSaved = created && unsaved.length > 0
   const meta = notSaved
     ? { title: 'Your campaign isn’t fully saved.', lead: 'It’s created and funded as a draft. Save the rest before you open it.' }
@@ -1168,27 +1185,27 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
 
       {notSaved ? (
         <div className="mt-10">
-          <NotSaved campaignId={createdCampaignId!} unsaved={unsaved} isSaving={isLoading} onRetry={retrySave} />
+          <NotSaved campaignId={campaignId!} unsaved={unsaved} isSaving={isLoading} onRetry={retrySave} />
         </div>
       ) : created ? (
         <div className="mt-10">
           <GoLiveChecklist
-            campaignId={createdCampaignId!}
-            endDate={submittedEndDate ?? undefined}
+            campaignId={campaignId!}
+            endDate={new Date(setup!.endTime * 1000)}
             isOpening={isOpening}
             onOpen={async () => {
               if (fixture) return
               setIsOpening(true)
               try {
-                await openCampaign(createdCampaignId!, toast)
-                router.push(`/campaign/${createdCampaignId}`)
+                await openCampaign(campaignId!, toast)
+                router.push(`/campaign/${campaignId}`)
               } catch {
                 // Error toast already shown by openCampaign.
               } finally {
                 setIsOpening(false)
               }
             }}
-            onLater={() => (fixture ? undefined : router.push(`/campaign/${createdCampaignId}`))}
+            onLater={() => (fixture ? undefined : router.push(`/campaign/${campaignId}`))}
           />
         </div>
       ) : (
@@ -1203,14 +1220,20 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
               onSelect: i + 1 >= minStep && i + 1 < step ? () => goTo(i + 1) : undefined,
             }))}
           />
-          <DraftNotice
-            restoredFrom={campaignCreated ? null : (restored?.savedAt ?? null)}
-            hasCover={!!cover}
-            changedElsewhere={draft.changedElsewhere}
-            onLoadLatest={onReload}
-            onKeepThisOne={draft.keepThisOne}
-            onStartOver={startOver}
-          />
+          {setup && !draft.changedElsewhere ? (
+            (!isLoading || restored?.setup) && (
+              <SetupNotice setup={setup} state={setupState} next={stepsLeft(setup, form.getValues())[0]} onCheckAgain={checkAgain} onNotSent={notSent} onStartOver={startOver} />
+            )
+          ) : (
+            <DraftNotice
+              restoredFrom={restored?.savedAt ?? null}
+              hasCover={!!cover}
+              changedElsewhere={draft.changedElsewhere}
+              onLoadLatest={onReload}
+              onKeepThisOne={draft.saveOver}
+              onStartOver={startOver}
+            />
+          )}
           <FormProvider {...form}>
             <div className="mt-10 grid grid-cols-1 items-start gap-10 lg:grid-cols-[minmax(0,1fr)_21rem]">
               <form onSubmit={fixture ? (e) => e.preventDefault() : form.handleSubmit(onSubmit, onInvalid)} noValidate className="grid min-w-0 grid-cols-1 gap-8" aria-label={`Step ${step}: ${STEPS[step - 1].name}`}>
@@ -1416,7 +1439,7 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
                                   ? `${Number.isFinite(Number(rewardAmount)) ? Number(rewardAmount).toLocaleString(undefined, { maximumFractionDigits: 18 }) : rewardAmount} ${tokenSymbol}`
                                   : `${nftCount} × ${nftStandard}`,
                             },
-                            { label: rewardType === 'ERC20' ? 'Token' : 'Collection', value: <CopyableAddress address={fundedReward?.tokenAddress ?? rewardTokenAddress ?? ''} /> },
+                            { label: rewardType === 'ERC20' ? 'Token' : 'Collection', value: <CopyableAddress address={rewardTokenAddress ?? ''} /> },
                             ...(rewardType === 'ERC20' ? [{ label: 'Payout', value: payoutLabel }] : []),
                           ]}
                         />
@@ -1543,7 +1566,7 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
                       />
                     )}
 
-                    {rewardType === 'ERC20' && settlementMode === 'RANK_TIERED' && !pendingTiersSet && (
+                    {rewardType === 'ERC20' && settlementMode === 'RANK_TIERED' && tiersEditable && (
                       <div id={fieldId('reward.rankTiers')} tabIndex={-1} className="grid gap-4 rounded-[10px] border border-rule-strong p-5 outline-none">
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div>
@@ -1609,7 +1632,7 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
                       </div>
                     )}
 
-                    {rewardType === 'ERC20' && settlementMode === 'SCORE_TIERED' && !pendingTiersSet && (
+                    {rewardType === 'ERC20' && settlementMode === 'SCORE_TIERED' && tiersEditable && (
                       <>
                         <div id={fieldId('reward.scoreTiers')} tabIndex={-1} className="grid gap-4 rounded-[10px] border border-rule-strong p-5 outline-none">
                           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1754,10 +1777,13 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
                     const amount = form.getValues('reward.amount')
                     const tokenAddress = form.getValues('reward.tokenAddress') || ''
                     const nftStd = form.getValues('reward.nftStandard') ?? 'ERC721'
-                    const summary = scheduleSummary(schedule, new Date())
+                    // The start and end that were sent, once they were.
+                    const summary = setup
+                      ? scheduleSummary({ ...schedule, startMode: 'scheduled', scheduledStart: new Date(setup.startTime * 1000), preset: 'custom', customEnd: new Date(setup.endTime * 1000) }, new Date(0))
+                      : scheduleSummary(schedule, new Date())
                     // Once the campaign exists on-chain its details and tasks are fixed, so only the
                     // reward (configured in later transactions) can still be edited.
-                    const editable = !campaignCreated
+                    const editable = minStep === 1
                     const payout =
                       rewardType === 'ERC721'
                         ? 'One NFT each'
@@ -1767,20 +1793,21 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
                             ? `By points · ${plural((scoreTiersWatched || []).length, 'tier')}`
                             : 'Equal split · reward list'
                     const humanityNote = humanityGatedWatched ? `Verified humans only${addsTask ? ' (a required task is added)' : ''}` : null
-                    // `done` mirrors the resume flags onSubmit skips on a retry.
+                    // `done`: what runSetup skips.
+                    const left = stepsLeft(setup, v)
                     const txSteps = [
-                      { label: 'Create the campaign', done: campaignCreated },
-                      { label: 'Add its tasks', done: pendingTasksAdded },
+                      { label: 'Create the campaign', done: !left.includes('create') },
+                      { label: 'Add its tasks', done: !left.includes('tasks') },
                       {
                         label:
                           rewardType === 'ERC20'
                             ? `Set the reward token, approve ${tokenSymbol} if needed, and fund the pool`
                             : `Deposit ${plural(nftCount, `${nftStd} item`)}, approving the collection first if needed`,
-                        done: rewardLocked,
+                        done: !left.some((l) => l === 'fund' || l.startsWith('nfts:')),
                       },
-                      rewardType === 'ERC20' && settlementMode === 'RANK_TIERED' ? { label: 'Set the rank tiers', done: pendingTiersSet } : null,
-                      rewardType === 'ERC20' && settlementMode === 'SCORE_TIERED' ? { label: 'Set the score tiers and task points', done: pendingTiersSet } : null,
-                      v.maxParticipants ? { label: 'Set the participant cap', done: pendingCapSet } : null,
+                      rewardType === 'ERC20' && settlementMode === 'RANK_TIERED' ? { label: 'Set the rank tiers', done: !left.includes('tiers') } : null,
+                      rewardType === 'ERC20' && settlementMode === 'SCORE_TIERED' ? { label: 'Set the score tiers and task points', done: !left.includes('tiers') } : null,
+                      v.maxParticipants ? { label: 'Set the participant cap', done: !left.includes('cap') } : null,
                       { label: 'Save the image, descriptions and task settings (no transaction)', done: false },
                     ].filter((x): x is { label: string; done: boolean } => !!x)
 
@@ -1866,7 +1893,7 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
                             ))}
                           </ol>
                           <p className="text-[0.8125rem] leading-relaxed text-ink-2">
-                            Your wallet asks you to confirm each transaction. If one fails, click “Finish setup” and the finished steps are skipped. The campaign is created as a draft; you open it to participants in a separate, final step.
+                            Your wallet asks you to confirm each transaction. If one fails, or you close this page, click “Finish setup” later and the finished steps are skipped. The campaign is created as a draft; you open it to participants in a separate, final step.
                           </p>
                         </section>
                       </>
@@ -1892,8 +1919,8 @@ function Wizard({ wallet, fixture, owner, onReload, onCreating }: WizardProps) {
                       Continue to {STEPS[step].name.toLowerCase()} <span aria-hidden="true">→</span>
                     </Button>
                   ) : (
-                    <Button key="create" type="submit" loading={isLoading}>
-                      {creationProgress || (campaignCreated ? 'Finish setup' : 'Create campaign')}
+                    <Button key="create" type="submit" loading={isLoading} disabled={setupState !== 'ok'} disabledReason={setupState !== 'ok' && !isLoading ? SETUP_WAIT[setupState] : undefined}>
+                      {creationProgress || (setup ? 'Finish setup' : 'Create campaign')}
                     </Button>
                   )}
                 </div>

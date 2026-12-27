@@ -4,6 +4,7 @@ import { useMemo, type ReactNode } from 'react'
 import Link from 'next/link'
 import { appFlags } from '@/config/app'
 import type { Campaign } from '@/lib/types'
+import { useUnfinishedCampaign } from '@/lib/unfinished-campaign'
 // Direct module imports, not the '@/components/app' barrel: the barrel pulls every primitive
 // (ScheduleField's calendar, ClaimActions…) into the route's first load.
 import { Button } from '@/components/app/button'
@@ -50,7 +51,8 @@ const newCampaign = (
  * rows on a phone) with Download (CSV). Presentational: page.tsx and the dev fixture own the data.
  */
 export function DashboardView({ gate, address, onConnect, campaigns, loadError, onRetry, overview, now, headerTag }: DashboardViewProps) {
-  const rows = useMemo(() => (campaigns ? hostRows(campaigns, now) : []), [campaigns, now])
+  const unfinishedId = useUnfinishedCampaign(address)
+  const rows = useMemo(() => (campaigns ? hostRows(campaigns, now, unfinishedId) : []), [campaigns, now, unfinishedId])
   const isHost = gate === 'host'
 
   const action = (
@@ -187,7 +189,7 @@ function HostDashboard({ rows, overview }: { rows: HostRow[]; overview: Overview
                   <p className="mt-1 text-small text-ink-2">{next.needsYou!.detail}</p>
                 </div>
                 <Button asChild size="sm" variant={needs[0].campaign.id === campaign.id ? 'primary' : 'secondary'} className="justify-self-start">
-                  <Link href={`/campaign/${campaign.id}${next.needsYou!.hash ?? ''}`} prefetch={false}>
+                  <Link href={next.needsYou!.href ?? `/campaign/${campaign.id}${next.needsYou!.hash ?? ''}`} prefetch={false}>
                     {next.needsYou!.action}
                     <span className="sr-only">: {campaign.title || `campaign #${campaign.id}`}</span>
                   </Link>

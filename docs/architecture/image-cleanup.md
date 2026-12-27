@@ -39,6 +39,10 @@ It is deleted when the host removes or replaces it, uses **Start over**, or open
 the draft has expired (30 days). In a browser that doesn't keep the draft (storage switched off or
 full), it is deleted when the host leaves the page.
 
+While a campaign is being set up, the image may already be its cover, so **Start over** and leaving
+the page keep it. The draft stays until the campaign is set up, however long that takes
+(`setup-progress.ts`).
+
 **Implementation Details:**
 - Location: `/src/app/(app)/create-campaign/_components/create-campaign.tsx`
 - Sends the file's URL and its upload token to `POST /api/uploadthing/cleanup`

@@ -1,7 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { DRAFT_MAX_AGE_MS, deleteDraft, draftKey, hasContent, readDraft, saveDraft, type DraftContent } from './draft-store'
+import { DRAFT_MAX_AGE_MS, deleteDraft, hasContent, readDraft, saveDraft, type DraftContent } from './draft-store'
 import { defaultScheduleState } from '@/lib/campaign-schedule'
+import { draftKey, setupIn } from '@/lib/unfinished-campaign'
+import type { Setup } from './setup-progress'
 
 const memory = () => {
   const items = new Map<string, string>()
@@ -23,6 +25,7 @@ const draft = (over: Partial<DraftContent> = {}): DraftContent => ({
   },
   nftRows: [{ id: '4', qty: '10' }],
   cover: { url: 'https://example.com/f/1', token: 't' },
+  setup: null,
   ...over,
 })
 const key = draftKey({ chainId: 11155111, contract: '0xAB', wallet: '0xCD' })
@@ -61,6 +64,25 @@ test('a draft is kept for 30 days', () => {
   assert.deepEqual(after(DRAFT_MAX_AGE_MS + 1).expired?.cover, draft().cover)
   deleteDraft(storage, key)
   assert.equal(storage.items.size, 0)
+})
+
+test('a campaign that’s being set up stays until it’s done, and other pages can find it', () => {
+  const storage = memory()
+  const setup: Setup = { campaignId: '12', startTime: 1, endTime: 2, done: ['create', 'nfts:100'], sending: { step: 'nfts:0', hash: '0x1' } }
+  saveDraft(storage, key, draft({ setup }), now)
+  assert.deepEqual(readDraft(storage, key, new Date(now.getTime() + 2 * DRAFT_MAX_AGE_MS)).draft?.setup, setup)
+  assert.deepEqual(setupIn(storage.getItem(key)), { campaignId: '12' })
+  saveDraft(storage, key, draft({ setup: { ...setup, campaignId: null } }), now)
+  assert.deepEqual(setupIn(storage.getItem(key)), { campaignId: null })
+  saveDraft(storage, key, draft(), now)
+  for (const text of [storage.getItem(key), null, '{', '[]']) assert.equal(setupIn(text), null)
+})
+
+test('a draft saved before setups were kept still opens', () => {
+  const storage = memory()
+  const { setup: _, ...before } = draft()
+  storage.setItem(key, JSON.stringify({ ...before, version: 1, savedAt: now }))
+  assert.equal(readDraft(storage, key, now).draft?.setup, null)
 })
 
 test('a browser that won’t keep it says so', () => {
