@@ -12,8 +12,8 @@ import {
 import { AllocationError, collectQualifyingWallets } from './reward-list-data'
 import { ERC20_LEAF, emptyERC20List, splitByClaimed, splitEvenly } from './reward-list-rules'
 import { notifyAllocationsPublished, notifyAllocationProposalReady } from './notifications'
+import { findPublishedList } from './published-root'
 import { getCampaignHostOnChain } from './require-host'
-import { ROOT_DISPUTE_WINDOW_MS } from './campaign-lifecycle'
 
 /**
  * Allocation & Merkle pipeline (PRD BR-M1/BR-M2). Triggered on-demand (poll-for-now, per the
@@ -32,6 +32,8 @@ const ZERO_ROOT =
   '0x0000000000000000000000000000000000000000000000000000000000000000'
 
 export { AllocationError }
+
+export const NOT_PUBLISHED = 'The contract doesn’t have this list yet. Publish it first, then try again.'
 
 export type ProposedAllocation = {
   campaignId: number
@@ -264,15 +266,18 @@ export async function getPublishedAllocation(campaignId: number) {
 }
 
 /**
- * Called by the client after `setERC20MerkleRoot` actually succeeds on-chain. Best-effort
- * bookkeeping only — the chain remains authoritative (BR-I4); the proof API cross-checks
- * against a live `getERC20Settlement` read rather than trusting `status` alone.
+ * Called by the client after `setERC20MerkleRoot` actually succeeds on-chain. The contract has to
+ * have this list before it's marked and people are told. Best-effort bookkeeping: the chain remains
+ * authoritative (BR-I4); the proof API cross-checks against a live `getERC20Settlement` read rather
+ * than trusting `status` alone.
  */
 export async function markAllocationPublished(campaignId: number, version: number) {
   const row = await prisma.merkleTree.findUnique({
     where: { campaignId_version: { campaignId, version } },
   })
   if (!row) throw new AllocationError('Allocation version not found')
+  const onChain = await findPublishedList(() => getERC20SettlementOnChain(String(campaignId)), row.root)
+  if (!onChain) throw new AllocationError(NOT_PUBLISHED)
 
   const publishedAt = new Date()
   await prisma.$transaction([
@@ -315,7 +320,7 @@ export async function markAllocationPublished(campaignId: number, version: numbe
       hostAddress,
       allocatedWallets: entries.map((e) => e.wallet),
       campaignName: cache?.title,
-      claimsOpenAt: new Date(publishedAt.getTime() + ROOT_DISPUTE_WINDOW_MS),
+      claimsOpenAt: new Date(onChain.claimableAt * 1000),
       token: row.token,
     })
   } catch (e) {

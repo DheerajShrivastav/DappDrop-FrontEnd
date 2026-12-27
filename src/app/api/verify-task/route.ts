@@ -13,7 +13,7 @@ import {
   accountUsedByAnotherWallet,
   getLinkedAccounts,
   getXHandle,
-  xHandleUsedByAnotherWallet,
+  savePostProof,
 } from '@/lib/social-identity'
 import { checkPostProof, postProofCode } from '@/lib/x-proof'
 import { normalizeRequiredText, normalizeXHandle } from '@/lib/x-task-fields'
@@ -170,7 +170,16 @@ export async function POST(request: Request) {
         return NextResponse.json({ success: false, verified: false, message: proof.message })
       }
       const handle = proof.post.authorHandle.toLowerCase()
-      if (await xHandleUsedByAnotherWallet({ handle, campaignId, taskIndex, wallet })) {
+      const postLink = `https://x.com/${proof.post.authorHandle}/status/${proof.postId}`
+      const checkedAt = new Date().toISOString()
+      const saved = await savePostProof({
+        handle,
+        campaignId,
+        taskIndex,
+        wallet,
+        proof: { postUrl: postLink, postId: proof.postId, code, checkedAt },
+      })
+      if (!saved) {
         await logVerificationFailure(campaignId, taskIndex, taskType, 'x_handle_reused')
         return NextResponse.json({
           success: false,
@@ -178,18 +187,6 @@ export async function POST(request: Request) {
           message: `@${proof.post.authorHandle} has already completed this task for another wallet.`,
         })
       }
-      const postLink = `https://x.com/${proof.post.authorHandle}/status/${proof.postId}`
-      const checkedAt = new Date().toISOString()
-      await prisma.socialVerification.create({
-        data: {
-          userAddress: wallet,
-          taskId: `${campaignId}-${taskIndex}`,
-          platform: 'TWITTER',
-          proofData: { xHandle: handle, postUrl: postLink, postId: proof.postId, code, verificationMethod: 'proof-by-post', verificationTime: checkedAt },
-          verifiedAt: new Date(),
-          isValid: true,
-        },
-      })
       return attestAndRespond(
         campaignId,
         taskIndex,

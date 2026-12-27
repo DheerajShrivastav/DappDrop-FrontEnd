@@ -63,24 +63,46 @@ export async function setXHandle(wallet: string, handle: string | null): Promise
   await prisma.user.upsert({ where: { walletAddress: w }, update: data, create: { walletAddress: w, ...data } })
 }
 
-/** Has this X handle already completed this post task for a DIFFERENT wallet? */
-export async function xHandleUsedByAnotherWallet(params: {
+/**
+ * Save a post task as done by this X account for this wallet. False when the account already did it
+ * for a DIFFERENT wallet. Requests for the same account and task take turns (a lock the database
+ * lets go of when the transaction ends), so the check and the save count as one step.
+ */
+export async function savePostProof(params: {
   handle: string
   campaignId: number
   taskIndex: number
   wallet: string
+  proof: { postUrl: string; postId: string; code: string; checkedAt: string }
 }): Promise<boolean> {
-  const row = await prisma.socialVerification.findFirst({
-    where: {
-      taskId: `${params.campaignId}-${params.taskIndex}`,
-      platform: 'TWITTER',
-      isValid: true,
-      userAddress: { not: params.wallet.toLowerCase(), mode: 'insensitive' },
-      proofData: { path: ['xHandle'], equals: params.handle.toLowerCase() },
-    },
-    select: { id: true },
+  const taskId = `${params.campaignId}-${params.taskIndex}`
+  const xHandle = params.handle.toLowerCase()
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`x-post:${taskId}:${xHandle}`}, 0))`
+    const usedBy = await tx.socialVerification.findFirst({
+      where: {
+        taskId,
+        platform: 'TWITTER',
+        isValid: true,
+        userAddress: { not: params.wallet.toLowerCase(), mode: 'insensitive' },
+        proofData: { path: ['xHandle'], equals: xHandle },
+      },
+      select: { id: true },
+    })
+    if (usedBy) return false
+    const { checkedAt, ...post } = params.proof
+    await tx.socialVerification.create({
+      data: {
+        userAddress: params.wallet,
+        taskId,
+        platform: 'TWITTER',
+        proofData: { xHandle, ...post, verificationMethod: 'proof-by-post', verificationTime: checkedAt },
+        verifiedAt: new Date(checkedAt),
+        isValid: true,
+      },
+    })
+    return true
   })
-  return row !== null
 }
 
 export async function unlinkSocialAccount(wallet: string, platform: SocialPlatform): Promise<void> {

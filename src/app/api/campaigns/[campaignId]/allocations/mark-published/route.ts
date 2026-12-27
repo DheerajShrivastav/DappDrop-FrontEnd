@@ -3,6 +3,9 @@ import { verifyWalletSession } from '@/app/lib/dal'
 import { requireCampaignHost } from '@/lib/require-host'
 import { markAllocationPublished, AllocationError } from '@/lib/allocation'
 
+/** Seconds. The contract is read for up to ten, in case our node is behind the host's wallet. */
+export const maxDuration = 30
+
 /**
  * POST /api/campaigns/:campaignId/allocations/mark-published — called by the client
  * immediately after the host's own `setERC20MerkleRoot` transaction confirms. Best-effort

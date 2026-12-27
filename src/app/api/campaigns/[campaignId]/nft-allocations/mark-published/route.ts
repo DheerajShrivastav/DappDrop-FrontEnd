@@ -4,6 +4,9 @@ import { requireCampaignHost } from '@/lib/require-host'
 import { markNFTAllocationPublished } from '@/lib/nft-allocation'
 import { AllocationError } from '@/lib/allocation'
 
+/** Seconds. The contract is read for up to ten, in case our node is behind the host's wallet. */
+export const maxDuration = 30
+
 /**
  * POST /api/campaigns/:campaignId/nft-allocations/mark-published — called by the client
  * immediately after the host's own setNFTMerkleRoot transaction confirms. Best-effort
