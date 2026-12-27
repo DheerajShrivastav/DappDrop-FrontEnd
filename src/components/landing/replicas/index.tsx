@@ -46,9 +46,10 @@ export function FundReplica() {
       </dl>
       <p className="mt-2.5 font-medium">What happens when you click Create</p>
       <ol className="mt-1 space-y-0.5 text-ink-2">
-        <li>1 · Create the campaign and add its tasks</li>
-        <li>2 · Set the reward token, approve EXAMPLE if needed, and fund the pool</li>
-        <li>3 · Save the image, descriptions and task settings (no transaction)</li>
+        <li>1 · Create the campaign</li>
+        <li>2 · Add its tasks</li>
+        <li>3 · Set the reward token, approve EXAMPLE if needed, and fund the pool</li>
+        <li>4 · Save the image, descriptions and task settings (no transaction)</li>
       </ol>
     </Frame>
   )

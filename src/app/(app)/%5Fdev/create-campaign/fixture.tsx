@@ -116,7 +116,7 @@ const STATES: Record<string, { wallet: WizardWallet; fixture: WizardFixture; not
       createdCampaignId: '12',
       submittedEndDate: new Date(Date.now() + 7 * DAY),
       values: full(erc20()),
-      unsaved: campaignSaves({ campaignId: '12', data: { ...full(erc20()), imageUrl: 'https://example.com/cover.png', humanityGated: true } as CampaignFormValues, cover: null, autoHumanityTask: false }).map((save) => ({
+      unsaved: campaignSaves({ campaignId: '12', data: { ...full(erc20()), imageUrl: 'https://example.com/cover.png', humanityGated: true } as CampaignFormValues, cover: null }).map((save) => ({
         ...save,
         reason: 'Approve the sign-in message in your wallet, then try again.',
       })),
