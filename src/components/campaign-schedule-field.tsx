@@ -159,8 +159,8 @@ export function CampaignScheduleField({
             </div>
             {startWillMove && (
               <p className="text-[0.8125rem] text-ink-2">
-                That time is less than 5 minutes away, so the campaign will start about 5 minutes
-                after you create it instead.
+                That time has passed or is less than 5 minutes away, so the campaign will start about
+                5 minutes after you create it instead.
               </p>
             )}
           </div>
