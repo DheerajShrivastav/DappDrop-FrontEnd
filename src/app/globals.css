@@ -1133,6 +1133,37 @@ html[data-dd-theme="porcelain"] .lp-theme main > section.lp-ink:last-of-type {
     }
 }
 
+/* /changelog. The area filter is radios and :has(): the page has no script. A browser without :has()
+   shows every release. From 768 px the days hang on a rail that each day's mark covers. */
+.cl:has([value="App"]:checked) :is(.cl-release:not([data-areas~="App"]), .cl-change:not([data-area="App"])),
+.cl:has([value="Contracts"]:checked) :is(.cl-release:not([data-areas~="Contracts"]), .cl-change:not([data-area="Contracts"])),
+.cl:has([value="Rewards"]:checked) :is(.cl-release:not([data-areas~="Rewards"]), .cl-change:not([data-area="Rewards"])),
+.cl:has([value="Tasks"]:checked) :is(.cl-release:not([data-areas~="Tasks"]), .cl-change:not([data-area="Tasks"])),
+.cl:has([value="AI"]:checked) :is(.cl-release:not([data-areas~="AI"]), .cl-change:not([data-area="AI"])) {
+    display: none;
+}
+.cl-mark {
+    position: relative;
+    top: -0.0625rem;
+    flex: none;
+    width: 0.5rem;
+    height: 0.5rem;
+    border-width: 1px;
+    border-radius: 999px;
+}
+@media (min-width: 768px) {
+    .cl-rail {
+        background: linear-gradient(var(--rule), var(--rule)) 0.21875rem 0 / 1px 100% no-repeat;
+    }
+    /* The rail starts at the newest day's mark. */
+    .cl-release:first-child .cl-rail {
+        background-position-y: 3.75rem;
+    }
+    .cl-mark {
+        box-shadow: 0 0 0 0.375rem var(--paper);
+    }
+}
+
 /* The subpage hero stage (PosterHero): the vault still behind the copy, running under the
    transparent header like the home page's stage; the bottom fades into the page. */
 .lp-stage {

@@ -409,6 +409,37 @@ test.describe('subpage behaviours (moved from the old homepage)', () => {
     expect(await page.evaluate(() => (document.getElementById('faq-beta') as HTMLDetailsElement).open)).toBe(true)
   })
 
+  test('/changelog: the area filter, by keyboard: only that area, each change level with its date', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await open(page, '/changelog')
+    await page.getByRole('radio', { name: 'All' }).focus()
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('ArrowRight')
+    await expect(page.getByRole('radio', { name: 'Contracts' })).toBeChecked()
+    const days = await page.locator('.cl-release:visible').evaluateAll((els) =>
+      els.map((day) => {
+        const shown = [...day.querySelectorAll<HTMLElement>('.cl-change')].filter((c) => c.offsetParent)
+        const middle = (el: Element) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2 }
+        return { areas: shown.map((c) => c.dataset.area), offset: Math.round(Math.abs(middle(day.querySelector('time')!) - middle(shown[0].querySelector('p')!))) }
+      }),
+    )
+    expect(days.length).toBeGreaterThan(1)
+    for (const day of days) {
+      expect(new Set(day.areas)).toEqual(new Set(['Contracts']))
+      expect(day.offset).toBeLessThanOrEqual(4)
+    }
+  })
+
+  test('/changelog: a day’s date stays under the header while its changes scroll past', async ({ page }) => {
+    for (const viewport of [PHONE, { width: 1440, height: 900 }]) {
+      await page.setViewportSize(viewport)
+      await open(page, '/changelog')
+      const day = page.locator('.cl-release').first()
+      await day.locator('.cl-change').last().evaluate((el) => scrollTo({ top: scrollY + el.getBoundingClientRect().top - 200, behavior: 'instant' }))
+      await expect.poll(async () => Math.round((await day.locator('h2').boundingBox())!.y)).toBe(64)
+    }
+  })
+
   test("/security: the can/can't card is open at every width", async ({ page }) => {
     for (const viewport of [PHONE, { width: 1440, height: 900 }]) {
       await page.setViewportSize(viewport)
