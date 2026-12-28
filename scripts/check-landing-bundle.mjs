@@ -29,7 +29,7 @@ const fail = (m) => {
   console.error(`✖ ${m}`)
 }
 
-if (!existsSync(path.join(NEXT, 'app-build-manifest.json'))) {
+if (!existsSync(path.join(NEXT, 'prerender-manifest.json'))) {
   console.error('No .next build found: run `npm run build` first.')
   process.exit(1)
 }

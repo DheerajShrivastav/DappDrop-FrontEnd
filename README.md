@@ -96,7 +96,7 @@ Unlike traditional airdrop platforms plagued by bots and multi-account farming, 
 
 ```text
 ┌─────────────────────────────────────────────────────────────────┐
-│                        FRONTEND (Next.js 15)                     │
+│                        FRONTEND (Next.js 16)                     │
 │                                                                  │
 │  ┌──────────────┐  ┌──────────────┐  ┌───────────────────────┐  │
 │  │  Marketing   │  │   App Pages  │  │    API Routes         │  │
@@ -151,7 +151,7 @@ Unlike traditional airdrop platforms plagued by bots and multi-account farming, 
 
 | Category        | Technology                                           |
 | --------------- | ---------------------------------------------------- |
-| **Framework**   | Next.js 15 (App Router, Turbopack)                   |
+| **Framework**   | Next.js 16 (App Router)                              |
 | **Language**    | TypeScript                                           |
 | **Styling**     | Tailwind CSS + Radix UI + shadcn/ui                  |
 | **Animations**  | Framer Motion                                        |

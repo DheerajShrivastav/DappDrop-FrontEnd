@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
  * S1-10: the landing components must never import app code or wallet libraries (the plan's
- * ESLint no-restricted-imports rule, as a script: the repo has no ESLint config, and adding one
- * would make `next build` lint the whole app).
+ * ESLint no-restricted-imports rule, as a script: CI runs this one, and it doesn't run ESLint).
  *
  * Blocks, in src/components/landing/**, src/app/(landing)/** (every marketing page) and the root
  * src/app/not-found.tsx:
