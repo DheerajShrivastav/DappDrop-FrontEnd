@@ -1,336 +1,167 @@
 <p align="center">
-  <img src="public/banner.png" alt="DappDrop Banner" width="100%" />
+  <img src="src/app/opengraph-image.png" alt="DappDrop: Don’t promise rewards. Lock them in. Public beta on Sepolia testnet." width="100%" />
 </p>
 
 <h1 align="center">DappDrop</h1>
 
 <p align="center">
-  <strong>The Sybil-Resistant Web3 Campaign Platform for Community Building</strong>
+  <strong>Web3 quest campaigns with rewards in on-chain escrow</strong>
 </p>
 
 <p align="center">
-  <a href="#features">Features</a> •
-  <a href="#architecture">Architecture</a> •
-  <a href="#tech-stack">Tech Stack</a> •
-  <a href="#getting-started">Getting Started</a> •
-  <a href="#deployment">Deployment</a> •
-  <a href="#documentation">Docs</a>
+  <a href="https://dapp-drop.dheerajshrivastav.me">Website</a> •
+  <a href="https://dapp-drop.dheerajshrivastav.me/how-it-works">How it works</a> •
+  <a href="https://dapp-drop.dheerajshrivastav.me/security">Security</a> •
+  <a href="https://dapp-drop.dheerajshrivastav.me/changelog">Changelog</a> •
+  <a href="https://github.com/DheerajShrivastav/Dapp-Drop-Smart-Contract">Contracts</a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Next.js-16-black?logo=next.js" alt="Next.js" />
-  <img src="https://img.shields.io/badge/Solidity-Smart%20Contracts-363636?logo=solidity" alt="Solidity" />
-  <img src="https://img.shields.io/badge/Humanity%20Protocol-Sybil%20Resistant-7C3AED" alt="Humanity Protocol" />
-  <img src="https://img.shields.io/badge/Deploy-Vercel-000?logo=vercel" alt="Vercel" />
-  <img src="https://img.shields.io/badge/License-MIT-blue" alt="License" />
+  <img src="https://img.shields.io/badge/Next.js-16-black?logo=next.js" alt="Next.js 16" />
+  <img src="https://img.shields.io/badge/Network-Sepolia%20testnet-f2b45e" alt="Network: Sepolia testnet" />
+  <img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT" />
 </p>
 
----
+A host locks a reward in a smart contract and lists some tasks. People complete the tasks, and the ones who qualify claim tokens or NFTs from the contract.
 
-## Overview
+This repository is the web app: the public site, the campaign pages, the API that checks tasks, and the index of the contract's events. The contracts have [their own repository](https://github.com/DheerajShrivastav/Dapp-Drop-Smart-Contract). DappDrop is in public beta on the Sepolia testnet.
 
-**DappDrop** is a full-stack Web3 platform that enables project teams to launch airdrop campaigns, engage real users through verified tasks, and distribute token rewards — all while preventing Sybil attacks through [Humanity Protocol](https://humanity.org) biometric verification.
+- [How a campaign works](#how-a-campaign-works)
+- [Tasks](#tasks)
+- [How it's built](#how-its-built)
+- [Run it locally](#run-it-locally)
+- [Settings](#settings)
+- [Deploy](#deploy)
+- [Checks](#checks)
+- [Find your way around](#find-your-way-around)
 
-Unlike traditional airdrop platforms plagued by bots and multi-account farming, DappDrop uses a hybrid on-chain/off-chain architecture where campaign logic and rewards live on Ethereum smart contracts, while social verification, analytics, and media are handled off-chain for speed and cost efficiency.
+## How a campaign works
 
-**Ditch the bots. Find your tribe.**
+1. **Draft.** The host writes the campaign, adds tasks and locks the reward in the contract. A campaign can't open without one.
+2. **Open.** People join with a wallet and complete tasks, and each completed task is recorded on-chain. Once anyone has joined, nobody can end the campaign early.
+3. **Ended.** The host publishes the reward list. Anyone can check it for 24 hours, then claims open.
+4. **Closed.** Once the host closes the campaign, people have 30 more days to claim. After that, the host can take back what's left.
 
----
+If nobody has joined, the host can cancel and get the reward back.
 
-## Features
+| Reward | How it's shared |
+| --- | --- |
+| Tokens (ERC-20) | Split equally, by completion rank, or by points |
+| NFTs (ERC-721 or ERC-1155) | One for each wallet on the list |
 
-### 🛡️ Sybil-Resistant Verification
+Rank and points rewards have no list: the contract works out each amount itself.
 
-- **Humanity Protocol OAuth** — Palm biometric scanning via the `@humanity-org/react-sdk`
-- **Configurable Presets** — Choose from `is_human`, `palm_verified`, or `kyc_passed` per task
-- **24-Hour Caching** — Verification results cached server-side to avoid repeated checks
-- **Rate Limiting** — Built-in protection against verification abuse
+## Tasks
 
-### 🔗 On-Chain Campaign Engine
+| Task | How it's checked |
+| --- | --- |
+| Join a Discord server | A bot looks for the participant's linked Discord account in the server |
+| Join a Telegram group or channel | A bot looks for the participant's linked Telegram account |
+| Write a post on X | The app reads the public post and checks its author, the host's text and the participant's code |
+| Follow, like or repost on X | Self-reported: the participant confirms it, and the page says so |
+| Verified human | An outside provider confirms that the participant is a real person |
 
-- **Smart Contract Backend** — Campaigns, tasks, and rewards managed by Solidity contracts on Ethereum
-- **ERC-20 & ERC-721 Rewards** — Distribute fungible tokens or NFTs to verified participants
-- **Role-Based Access** — Separate Host (campaign creator) and Participant flows
-- **Campaign Lifecycle** — Draft → Open → Ended states with host controls
+A host can also limit rewards to verified humans, and can ask AI for a first draft of the campaign.
 
-### ✅ Multi-Platform Task Verification
+## How it's built
 
-| Task Type                 | Verification Method                                          |
-| ------------------------- | ------------------------------------------------------------ |
-| **Discord**               | Bot membership check + OAuth verification                    |
-| **Telegram**              | Bot API member verification                                  |
-| **Twitter/X**             | Social follow verification                                   |
-| **On-Chain Payment**      | Transaction hash scanning across ETH, Base, Polygon, Sepolia |
-| **Humanity Verification** | Biometric palm scan via Humanity Protocol                    |
+| Where | What it holds or does |
+| --- | --- |
+| Contracts | Campaigns, participants, completed tasks, locked rewards and claims |
+| Next.js app | The pages, and an API that checks tasks and builds reward lists |
+| PostgreSQL (Prisma) | Descriptions and cover images, task settings, linked accounts and the full reward lists |
+| Subgraph (The Graph) | An index of the contract's events, for lists of campaigns and participants. Without it, the app reads the chain directly |
 
-### 🤖 AI-Powered Campaign Builder
+When a task check passes, the server signs the result and records it on-chain. The contract doesn't accept any of the tasks above without that signature.
 
-- **Gemini AI Integration** — Generate campaign titles, descriptions, and task structures from a prompt
-- **Structured Output** — AI produces ready-to-use campaign configurations
+The app is written in TypeScript with the Next.js App Router, Tailwind CSS and Radix UI. Wallets go through RainbowKit, wagmi and ethers. Images use UploadThing, and AI drafts use Google Gemini.
 
-### 📊 Host Dashboard & Analytics
+## Run it locally
 
-- **Campaign Statistics** — Total campaigns, active campaigns, total participants at a glance
-- **Participant Analytics** — Per-participant task completion tracking and reward claim status
-- **Real-Time Refresh** — Pull latest data from blockchain with one click
-
-### 🖼️ Campaign Media
-
-- **UploadThing Integration** — Drag-and-drop image uploads for campaign banners
-- **Automatic Cleanup** — Orphaned images cleaned up when campaigns are updated
-- **Wallet Signature Auth** — Secure upload authorization via wallet signatures
-
-### ⚡ Performance Optimized
-
-- **The Graph Subgraph** — Campaign list and participant queries hit a single GraphQL endpoint instead of N+1 RPC calls; direct RPC is kept as a fallback
-- **Batch Metadata API** — `/api/campaigns/metadata-batch` fetches off-chain metadata for a campaign list in one DB query
-- **Turbopack** — Lightning-fast dev server with `next dev --turbopack`
-- **Dynamic Imports** — Heavy components (modals, analytics) lazy-loaded on demand
-- **Optimized Package Imports** — Tree-shaken Radix UI, Lucide, ethers, and more
-- **Parallelized Data Fetching** — Independent blockchain calls run concurrently
-- **Server Components** — Marketing pages use Next.js Server Components for zero-JS delivery
-
----
-
-## Architecture
-
-```text
-┌─────────────────────────────────────────────────────────────────┐
-│                        FRONTEND (Next.js 16)                     │
-│                                                                  │
-│  ┌──────────────┐  ┌──────────────┐  ┌───────────────────────┐  │
-│  │  Marketing   │  │   App Pages  │  │    API Routes         │  │
-│  │  (SSR)       │  │  (Client)    │  │  /api/verify-task     │  │
-│  │  Landing     │  │  Dashboard   │  │  /api/verify-humanity │  │
-│  │  About       │  │  Campaigns   │  │  /api/campaigns       │  │
-│  │  Changelog   │  │  Create      │  │  /api/uploadthing     │  │
-│  └──────────────┘  └──────┬───────┘  └───────────┬───────────┘  │
-│                           │                       │              │
-└───────────────────────────┼───────────────────────┼──────────────┘
-                            │                       │
-              ┌─────────────▼──────────┐  ┌────────▼─────────────┐
-              │   Ethereum (Sepolia)   │  │   PostgreSQL (Neon)  │
-              │                        │  │                      │
-              │  Campaign Factory      │  │  Users               │
-              │  ├─ createCampaign()   │  │  CampaignCache       │
-              │  ├─ completeTask()     │  │  CampaignTaskMeta    │
-              │  ├─ claimReward()      │  │  SocialVerification  │
-              │  └─ endCampaign()      │  │  PaymentVerification │
-              └────────────┬───────────┘  └──────────────────────┘
-                           │
-              ┌────────────▼───────────┐
-              │   The Graph (optional) │
-              │                        │
-              │  campaigns             │
-              │  tasks                 │
-              │  participations        │
-              │  taskCompletions       │
-              └────────────────────────┘
-                            │
-              ┌─────────────▼──────────────────┐
-              │       External Services        │
-              │                                │
-              │  Humanity Protocol (OAuth SDK)  │
-              │  Discord Bot API               │
-              │  Telegram Bot API              │
-              │  UploadThing (Image CDN)       │
-              │  Google Gemini (AI)            │
-              └────────────────────────────────┘
-```
-
-**Key Design Decisions:**
-
-- **On-chain**: Campaign creation, task completion, reward distribution, participation records
-- **Off-chain**: Social verification proofs, campaign images, metadata caching, analytics
-- **Hybrid**: Task status checked via smart contract view functions for performance, with DB cache as fallback
-- **Indexed**: The Graph subgraph (optional) replaces N+1 RPC calls for campaign list and participant queries; direct RPC remains the fallback when `NEXT_PUBLIC_GRAPH_API_URL` is unset
-
----
-
-## Tech Stack
-
-| Category        | Technology                                           |
-| --------------- | ---------------------------------------------------- |
-| **Framework**   | Next.js 16 (App Router)                              |
-| **Language**    | TypeScript                                           |
-| **Styling**     | Tailwind CSS + Radix UI + shadcn/ui                  |
-| **Animations**  | Framer Motion                                        |
-| **Blockchain**  | Ethers.js, Viem, Wagmi v2                            |
-| **Wallet**      | RainbowKit (MetaMask, WalletConnect, Coinbase, etc.) |
-| **Indexing**    | The Graph (subgraph for campaign/participant queries) |
-| **Database**    | PostgreSQL (Neon) + Prisma ORM                       |
-| **Auth**        | Signed wallet sessions + Discord OAuth               |
-| **Identity**    | Humanity Protocol React SDK                          |
-| **AI**          | Google Gemini (via Vercel AI SDK)                    |
-| **File Upload** | UploadThing                                          |
-| **Forms**       | React Hook Form + Zod validation                     |
-| **Deployment**  | Vercel                                               |
-
----
-
-## Getting Started
-
-### Prerequisites
-
-- **Node.js** ≥ 18
-- **npm** or **yarn**
-- **PostgreSQL** database (or [Neon](https://neon.tech) serverless Postgres)
-- **MetaMask** or any EVM-compatible wallet
-- A deployed `Web3Campaigns` smart contract on Sepolia
-
-### 1. Clone & Install
+You need Node.js 20.9 or newer, an empty PostgreSQL database, and a browser wallet with some Sepolia ETH.
 
 ```bash
 git clone https://github.com/DheerajShrivastav/DappDrop-FrontEnd.git
 cd DappDrop-FrontEnd
-npm install
-```
-
-### 2. Configure Environment
-
-```bash
-cp .env.example .env.local
-```
-
-Fill in all required values (see [Environment Variables](#environment-variables) below).
-
-### 3. Set Up Database
-
-```bash
-npx prisma generate    # Generate Prisma client
-npx prisma migrate dev # Run migrations (new DB)
-```
-
-### 4. Run Development Server
-
-```bash
+npm ci
+cp .env.example .env    # then fill in the settings below
+npx prisma db push      # creates the tables in your database
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) — you'll need a wallet connected to the **Sepolia testnet**.
+Open [http://localhost:3000](http://localhost:3000). The app uses the contracts in [`src/app/config.ts`](./src/app/config.ts), so you don't need to deploy your own.
 
----
+## Settings
 
-## Environment Variables
+[`.env.example`](./.env.example) explains every setting. The app needs these four:
 
-| Variable                                | Required | Description                                                             |
-| --------------------------------------- | -------- | ----------------------------------------------------------------------- |
-| **Database**                            |          |                                                                         |
-| `DATABASE_URL`                          | ✅       | PostgreSQL connection string                                            |
-| **Blockchain**                          |          |                                                                         |
-| `NEXT_PUBLIC_CAMPAIGN_FACTORY_CONTRACT` | ⚙️       | Contract address override; empty uses the one in `src/app/config.ts`     |
-| `NEXT_PUBLIC_SEPOLIA_RPC_URL`           | ✅       | Sepolia RPC endpoint (Alchemy, Infura, or public)                       |
-| `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID`  | ✅       | WalletConnect Cloud project ID                                          |
-| **The Graph**                           |          |                                                                         |
-| `NEXT_PUBLIC_GRAPH_API_URL`             | ⚙️       | Subgraph Studio query URL; enables fast campaign/participant queries     |
-| **AI**                                  |          |                                                                         |
-| `GEMINI_API_KEY`                        | ✅       | [Google AI Studio](https://aistudio.google.com/app/apikey) API key      |
-| **Auth**                                |          |                                                                         |
-| `NEXTAUTH_URL`                          | ✅       | Base URL (`http://localhost:3000` locally)                              |
-| `NEXTAUTH_SECRET`                       | ✅       | Random secret that signs wallet sessions                                |
-| **Discord**                             |          |                                                                         |
-| `DISCORD_CLIENT_ID`                     | ⚙️       | Discord application client ID                                           |
-| `DISCORD_CLIENT_SECRET`                 | ⚙️       | Discord application secret                                              |
-| `DISCORD_BOT_TOKEN`                     | ⚙️       | Discord bot token for membership verification                           |
-| `NEXT_PUBLIC_DISCORD_BOT_INVITE_URL`    | ⚙️       | Bot invite URL for campaign hosts                                       |
-| **Telegram**                            |          |                                                                         |
-| `TELEGRAM_BOT_TOKEN`                    | ⚙️       | Telegram bot token from [@BotFather](https://t.me/BotFather)            |
-| `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME`     | ⚙️       | Bot username (without @)                                                |
-| **Humanity Protocol**                   |          |                                                                         |
-| `NEXT_PUBLIC_HUMANITY_CLIENT_ID`        | ⚙️       | App ID from [Humanity Developer Portal](https://developer.humanity.org) |
-| `NEXT_PUBLIC_HUMANITY_REDIRECT_URI`     | ⚙️       | OAuth callback URL (e.g. `https://your-domain.com/humanity-callback`)   |
-| `NEXT_PUBLIC_HUMANITY_ENVIRONMENT`      | ⚙️       | `sandbox` or `production`                                               |
-| **File Upload**                         |          |                                                                         |
-| `UPLOADTHING_SECRET`                    | ⚙️       | UploadThing API secret                                                  |
-| `UPLOADTHING_TOKEN`                     | ⚙️       | UploadThing app token                                                   |
+- `DATABASE_URL`: the PostgreSQL connection string.
+- `NEXTAUTH_URL`: the site's address, `http://localhost:3000` on your machine.
+- `NEXTAUTH_SECRET`: a long random text that signs wallet sessions.
+- `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID`: a WalletConnect project ID, from [Reown](https://dashboard.reown.com).
 
-> ✅ = Required for basic functionality &nbsp;&nbsp; ⚙️ = Required for specific features
+The rest are optional:
 
----
+- **Recording checked tasks on-chain:** `SIGNER_PRIVATE_KEY` and `SUBMITTER_PRIVATE_KEY`. The contract must have given the signer's address its signer role.
+- **Your own Sepolia RPC address:** `NEXT_PUBLIC_RPC_URL`. The default is a public one, which may be slow or limited.
+- **Campaign lists from the subgraph:** `NEXT_PUBLIC_GRAPH_API_URL`. Without it, the app reads the chain.
+- **AI drafts:** `GEMINI_API_KEY`, a key from [Google AI Studio](https://aistudio.google.com/app/apikey).
+- **Discord tasks:** `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN` and `NEXT_PUBLIC_DISCORD_BOT_INVITE_URL`.
+- **Telegram tasks:** `TELEGRAM_BOT_TOKEN` and `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME`, with a bot from [@BotFather](https://t.me/BotFather).
+- **The verified-human check:** `NEXT_PUBLIC_HUMANITY_CLIENT_ID`, `NEXT_PUBLIC_HUMANITY_REDIRECT_URI` and `NEXT_PUBLIC_HUMANITY_ENVIRONMENT` ([setup](./docs/integrations/HUMANITY_PROTOCOL.md)).
+- **Cover image uploads:** `UPLOADTHING_TOKEN`.
 
-## Deployment
+Keep private keys out of anything that starts with `NEXT_PUBLIC_`: those values are sent to every visitor's browser.
 
-### Vercel (Recommended)
+## Deploy
 
-1. Push your code to GitHub
-2. Import the repository on [Vercel](https://vercel.com)
-3. Add all environment variables in **Project Settings → Environment Variables**
-4. Deploy
+1. Import the repository on [Vercel](https://vercel.com).
+2. Add the settings under **Project Settings → Environment Variables**, with your own address in `NEXTAUTH_URL` and `NEXT_PUBLIC_HUMANITY_REDIRECT_URI`.
+3. Deploy.
 
-> **Important:** `NEXT_PUBLIC_*` variables are baked into the client bundle at build time. After adding or changing them, you must **redeploy** for changes to take effect.
+`NEXT_PUBLIC_` settings are built into the site, so deploy again after changing one.
 
-> **Humanity Protocol:** Make sure to register your production redirect URI (`https://your-domain.vercel.app/humanity-callback`) in the [Humanity Developer Portal](https://developer.humanity.org).
+Three optional workers run outside the site. Add `:dry-run` to see what one would do, or `:loop` to keep it running.
 
----
+| Command | What it does |
+| --- | --- |
+| `npm run keeper` | Ends campaigns whose end time has passed. Anyone can also do this from the campaign page |
+| `npm run relayer` | Pays the network fee for claims. Without it, people claim with their own wallet |
+| `npm run webhooks` | Delivers webhook notifications |
 
-## Project Structure
+## Checks
 
-```text
-subgraph/                    # The Graph subgraph (AssemblyScript, deployed to Subgraph Studio)
-├── schema.graphql           # Campaign / Task / Participation / TaskCompletion entities
-├── subgraph.yaml            # Data sources, event handlers, start blocks
-└── src/mappings.ts          # AssemblyScript event handlers
-
-src/
-├── app/
-│   ├── (marketing)/         # Landing page, about, changelog (SSR)
-│   ├── (app)/               # Authenticated app pages
-│   │   ├── campaign/[id]/   # Campaign detail + task verification
-│   │   ├── campaigns/       # Campaign listing/discovery
-│   │   ├── create-campaign/ # Multi-step campaign builder
-│   │   ├── dashboard/       # Host dashboard & analytics
-│   │   └── humanity-callback/ # Humanity OAuth redirect handler
-│   └── api/                 # Next.js API routes
-│       ├── verify-task/     # Social & on-chain task verification
-│       ├── verify-humanity/ # Humanity Protocol server-side verification
-│       ├── campaigns/       # Campaign CRUD + batch metadata endpoint
-│       └── uploadthing/     # Image upload handler
-├── components/              # Reusable UI components
-├── context/                 # React context providers
-│   ├── web3-provider.tsx    # RainbowKit + Wagmi + React Query
-│   ├── wallet-provider.tsx  # Wallet state & role management
-│   └── humanity-provider.tsx # Humanity Protocol SDK provider
-├── lib/                     # Business logic & utilities
-│   ├── web3-service.ts      # Blockchain interaction layer
-│   ├── graph-service.ts     # The Graph GraphQL client (fast-path list queries)
-│   ├── humanity-presets.ts  # Verification preset registry
-│   ├── humanity-service.ts  # Humanity API service
-│   └── verification-service.ts # Task verification backend
-└── hooks/                   # Custom React hooks
+```bash
+npm run typecheck
+npm run test:unit
+npm run build
+npm run check:bundle    # what the public pages load
 ```
 
----
+GitHub runs these on pull requests that change code, along with browser checks (`npm run test:gates`) and a Lighthouse speed check of the home page. To run those two yourself, use the settings and commands in [`landing.yml`](./.github/workflows/landing.yml).
 
-## Documentation
+## Find your way around
 
-Detailed docs are in the [`docs/`](./docs/) directory:
+```text
+src/app/(landing)/   Public pages: home, how it works, security, about, changelog
+src/app/(app)/       Campaign list, campaign page, new campaign, dashboard
+src/app/api/         Task checks, reward lists, linked accounts, uploads
+src/components/      Shared parts: app/ for the app, landing/ for the public pages
+src/lib/             Contract calls, task checks, reward lists, sign-in
+src/config/          Site settings, and the facts the public pages may state
+prisma/              Database tables
+subgraph/            The index of the contract's events
+worker/              The three workers
+tests/landing/       Browser checks
+docs/                Setup guides and design notes
+```
 
-| Category                                 | Contents                                                         |
-| ---------------------------------------- | ---------------------------------------------------------------- |
-| [**Integrations**](./docs/integrations/) | Humanity Protocol, Discord, Telegram, UploadThing, Payment tasks |
-| [**Architecture**](./docs/architecture/) | System design, security, image management, blueprint             |
-| [**Guides**](./docs/guides/)             | API testing, verification workflows                              |
-
----
+[`docs/integrations/`](./docs/integrations/) covers each outside service. [`docs/architecture/`](./docs/architecture/) holds design notes from while the app was being built, so some describe older versions.
 
 ## Contributing
 
-Contributions are welcome! Please:
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
----
+Issues and pull requests are welcome. Never post a seed phrase or a private key.
 
 ## License
 
-This project is licensed under the **MIT License** — see the [LICENSE](./LICENSE) file for details.
-
----
-
-<p align="center">
-  Built with ❤️ for the Web3 community
-</p>
+[MIT](./LICENSE)

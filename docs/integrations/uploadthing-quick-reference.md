@@ -10,18 +10,17 @@
 
 ## 🚀 Quick Start
 
-### 1. Get UploadThing API Keys
+### 1. Get Your UploadThing Token
 
 ```bash
 # Visit: https://uploadthing.com/dashboard
-# Create app → Copy keys
+# Create app → API keys → copy the token
 ```
 
-### 2. Add to `.env.local`
+### 2. Add to `.env`
 
 ```bash
-UPLOADTHING_SECRET="sk_live_..."
-UPLOADTHING_APP_ID="your-app-id"
+UPLOADTHING_TOKEN="your-token"
 ```
 
 ### 3. Test Upload
@@ -89,7 +88,7 @@ Retrieve campaign image
 ## 🐛 Troubleshooting
 
 - **No upload button?** → Check if you're the campaign host
-- **Upload fails?** → Verify UploadThing API keys in `.env.local`
+- **Upload fails?** → Check `UPLOADTHING_TOKEN` in `.env`
 - **Image not showing?** → Check browser console for CORS errors
 
 ## 📦 Dependencies
@@ -103,7 +102,7 @@ Retrieve campaign image
 
 ## 🎯 Next Steps
 
-1. Add credentials to `.env.local`
+1. Add the token to `.env`
 2. Test upload functionality
 3. Optional: Add image editing/cropping
 4. Optional: Add delete functionality

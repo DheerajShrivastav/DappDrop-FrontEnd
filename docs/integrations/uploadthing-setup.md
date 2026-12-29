@@ -24,12 +24,11 @@ This application uses [UploadThing](https://uploadthing.com) for campaign image 
 ### 2. Get API Keys
 
 1. Navigate to your app's dashboard
-2. Copy your **Secret Key** and **App ID**
-3. Add them to your `.env.local` file:
+2. Copy the token (`UPLOADTHING_TOKEN`)
+3. Add it to your `.env` file:
 
 ```bash
-UPLOADTHING_SECRET="sk_live_..."
-UPLOADTHING_APP_ID="your-app-id"
+UPLOADTHING_TOKEN="your-token"
 ```
 
 ### 3. Configure UploadThing (Already Done)
@@ -153,7 +152,7 @@ Retrieve campaign image URL.
 
 ## Next Steps
 
-1. Add UploadThing API keys to `.env.local`
+1. Add the UploadThing token to `.env`
 2. Test upload functionality as a campaign host
 3. (Optional) Add image cropping/editing before upload
 4. (Optional) Add ability to delete uploaded images

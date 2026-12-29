@@ -120,7 +120,7 @@ All config is centralized in `src/app/config.ts`.
 | `DISCORD_BOT_TOKEN` | Discord membership verification in `/api/verify-task` |
 | `TELEGRAM_BOT_TOKEN` | Telegram membership verification |
 | `NEXT_PUBLIC_HUMANITY_CLIENT_ID` | Humanity Protocol OAuth |
-| `UPLOADTHING_SECRET` / `UPLOADTHING_TOKEN` | Campaign image uploads |
+| `UPLOADTHING_TOKEN` | Campaign image uploads |
 | `NEXT_PUBLIC_GRAPH_API_URL` | The Graph subgraph endpoint; enables fast-path list queries (optional — falls back to RPC) |
 
 ### UI component conventions
