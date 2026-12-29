@@ -671,9 +671,9 @@ test.describe('app shell (08-site phase 1)', () => {
 })
 
 /**
- * Post-launch polish: the root 404 (src/app/not-found.tsx) in Monolith. Next renders it into
- * every route's payload, so it stays a server component with no client islands; the theme comes
- * from the no-flash head script alone.
+ * Post-launch polish: the root 404 (src/app/global-not-found.tsx) in Monolith: a server component
+ * with no client islands; the theme comes from the no-flash head script alone. It stays out of
+ * every other page's HTML, so the home page's arrives in the first network round trip.
  */
 const MISSING = '/this-page-does-not-exist'
 
@@ -693,6 +693,8 @@ test.describe('root 404 (Monolith)', () => {
     expect(await page.evaluate(() => document.body.innerText)).not.toMatch(/audit/i)
     const html = await page.content()
     expect(html).not.toMatch(/rainbowkit|WagmiProvider|app-theme/i)
+    expect(html).toContain('<meta name="robots" content="noindex"')
+    expect(await (await page.request.get('/')).text()).not.toContain('This page doesn’t exist.')
   })
 
   test('Obsidian by default and a remembered Porcelain, both before first paint', async ({ browser }) => {

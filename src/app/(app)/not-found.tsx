@@ -4,8 +4,8 @@ import { PageContainer, PageHeader } from '@/components/app/page-header'
 
 /**
  * notFound() inside an app route (an unknown campaign id, the dev-only primitives gallery in a
- * production build) renders here, inside the app shell. Unknown URLs elsewhere use the root
- * not-found (src/app/not-found.tsx). Refine pass: the same page as the root 404 (eyebrow, H1,
+ * production build) renders here, inside the app shell. Unknown URLs elsewhere use
+ * src/app/global-not-found.tsx. Refine pass: the same page as the root 404 (eyebrow, H1,
  * lead and both ways back), so the site has one 404, not two.
  */
 export default function AppNotFound() {

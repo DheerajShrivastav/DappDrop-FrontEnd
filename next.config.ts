@@ -56,9 +56,15 @@ const nextConfig: NextConfig = {
     ],
   },
 
+  // `next dev` would otherwise write an AGENTS.md into the repo.
+  agentRules: false,
+
   // Only bundle the specific exports used from these heavy libraries
   // instead of pulling in their entire module trees
   experimental: {
+    agentUpgrade: false,
+    // Unknown URLs: src/app/global-not-found.tsx, kept out of every other page's HTML.
+    globalNotFound: true,
     optimizePackageImports: [
       'lucide-react',
       '@radix-ui/react-accordion',
@@ -86,6 +92,8 @@ const nextConfig: NextConfig = {
     ],
   },
 
+  // Production builds use webpack (`next build --webpack`); `npm run dev` uses Turbopack, which
+  // doesn't need these two aliases.
   webpack: (config) => {
     config.resolve = config.resolve || {}
     config.resolve.alias = {

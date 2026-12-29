@@ -8,8 +8,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 npm run dev          # Start dev server on :3000 with Turbopack
-npm run build        # prisma generate + next build
-npm run lint         # ESLint via next lint
+npm run build        # prisma generate + next build --webpack
+npm run lint         # ESLint (eslint.config.mjs)
 npm run typecheck    # tsc --noEmit
 npm run test:unit    # unit tests: src/**/*.test.ts via tsx --test (node:test)
 
@@ -24,7 +24,7 @@ Type-checking (`npm run typecheck`) is the primary correctness gate; `npm run te
 
 ## Architecture
 
-DappDrop is a **Next.js 15 App Router** project. The core split is:
+DappDrop is a **Next.js 16 App Router** project. The core split is:
 
 - **`src/app/(marketing)/`** — SSR-only public pages (landing, about, changelog). No wallet or blockchain code.
 - **`src/app/(app)/`** — Client-side authenticated app. All blockchain interaction happens here.

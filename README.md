@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Next.js-15-black?logo=next.js" alt="Next.js" />
+  <img src="https://img.shields.io/badge/Next.js-16-black?logo=next.js" alt="Next.js" />
   <img src="https://img.shields.io/badge/Solidity-Smart%20Contracts-363636?logo=solidity" alt="Solidity" />
   <img src="https://img.shields.io/badge/Humanity%20Protocol-Sybil%20Resistant-7C3AED" alt="Humanity Protocol" />
   <img src="https://img.shields.io/badge/Deploy-Vercel-000?logo=vercel" alt="Vercel" />
@@ -96,7 +96,7 @@ Unlike traditional airdrop platforms plagued by bots and multi-account farming, 
 
 ```text
 ┌─────────────────────────────────────────────────────────────────┐
-│                        FRONTEND (Next.js 15)                     │
+│                        FRONTEND (Next.js 16)                     │
 │                                                                  │
 │  ┌──────────────┐  ┌──────────────┐  ┌───────────────────────┐  │
 │  │  Marketing   │  │   App Pages  │  │    API Routes         │  │
@@ -151,7 +151,7 @@ Unlike traditional airdrop platforms plagued by bots and multi-account farming, 
 
 | Category        | Technology                                           |
 | --------------- | ---------------------------------------------------- |
-| **Framework**   | Next.js 15 (App Router, Turbopack)                   |
+| **Framework**   | Next.js 16 (App Router)                              |
 | **Language**    | TypeScript                                           |
 | **Styling**     | Tailwind CSS + Radix UI + shadcn/ui                  |
 | **Animations**  | Framer Motion                                        |
