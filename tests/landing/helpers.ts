@@ -8,7 +8,8 @@ export const PHONE = { width: 375, height: 812 }
 export const DESKTOP = { width: 1440, height: 900 }
 export const SIZES = [{ width: 320, height: 640 }, PHONE, { width: 768, height: 1024 }, DESKTOP]
 
-/** A dev server that serves the /_dev fixture pages (they are a 404 in a production build). */
+/** A server that shows the /_dev fixture pages: a finished build started with GATES_FIXTURES=1 (what
+ * scripts/checks.sh does), or a dev server. Without either they are a 404. */
 export const DEV = process.env.GATES_DEV_URL
 
 /** Sets the remembered theme before any page script runs (as a returning visitor would have it). */

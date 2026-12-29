@@ -138,7 +138,9 @@ npm run build
 npm run check:bundle    # what the public pages load
 ```
 
-GitHub runs these on pull requests that change code, along with browser checks (`npm run test:gates`) and a Lighthouse speed check of the home page. To run those two yourself, use the settings and commands in [`landing.yml`](./.github/workflows/landing.yml).
+GitHub runs these on pull requests that change code, along with browser checks and a Lighthouse speed check of the home page.
+
+`scripts/checks.sh` runs all of them except Lighthouse. It needs a browser: on a Mac it uses the installed Chrome. Without one, run `npx playwright install --only-shell chromium` once, or set `CHROME_PATH`. The settings and command for Lighthouse are in [`landing.yml`](./.github/workflows/landing.yml).
 
 ## Find your way around
 

@@ -11,8 +11,8 @@
  * - the not-found state; the dev fixture route is a 404.
  *
  * Wallet-only states (connected, host, claimable…) render only on the dev fixture route
- * /_dev/campaign, which 404s in production. Point GATES_DEV_URL at a dev server to gate them too:
- *   GATES_DEV_URL=http://localhost:3200 npx playwright test app-campaign
+ * /_dev/campaign, which 404s in production. scripts/checks.sh gates them too. By hand, on a build:
+ *   GATES_FIXTURES=1 GATES_DEV_URL=http://localhost:3100 npx playwright test app-campaign -g "dev server"
  */
 import { test, expect, type Page } from '@playwright/test'
 import { deployedCampaignCount } from './deployment'
