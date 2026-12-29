@@ -6,7 +6,7 @@
 import { format, formatDistanceStrict } from 'date-fns'
 import type { Campaign, SettlementMode } from '@/lib/types'
 import { getCampaignStatus, shortDate, shortDateTime, type CampaignDisplayState, type CampaignStatusInfo } from '@/lib/campaign-status'
-import { NO_REWARD_LOCKED, cancelOutcome, rewardLock } from '@/lib/reward-lock'
+import { cancelOutcome, rewardHasNFTs, rewardHasTokens, rewardLine } from '@/lib/reward-lock'
 import { TASK_VERIFICATION_METHOD } from '@/lib/task-types'
 
 // ---------------------------------------------------------------------------------------------
@@ -91,8 +91,8 @@ export function filtersActive(f: DiscoveryFilters): boolean {
 function matchesOther(c: Campaign, f: DiscoveryFilters): boolean {
   const q = f.search.trim().toLowerCase()
   if (q && !`${c.title} ${c.description}`.toLowerCase().includes(q)) return false
-  if (f.reward === 'tokens' && c.reward.type !== 'ERC20') return false
-  if (f.reward === 'nfts' && c.reward.type !== 'ERC721') return false
+  if (f.reward === 'tokens' && !rewardHasTokens(c.settlement)) return false
+  if (f.reward === 'nfts' && !rewardHasNFTs(c.settlement)) return false
   if (f.payout !== 'all' && (c.settlement?.mode ?? 'UNSET') !== f.payout) return false
   return true
 }
@@ -171,18 +171,10 @@ export function timeFact(c: Campaign, s: CampaignStatusInfo, now: Date): { label
   }
 }
 
-/**
- * The reward row: "No reward locked" when the chain holds nothing for the campaign, otherwise the
- * host's reward name, or the truth when there isn't one. Never "TBD", never
- * an invented "Reward for <title>".
- */
+/** The reward row: what's locked in the contract for the campaign (rewardLine). */
 export function rewardFact(c: Campaign): { label: string; value: string } {
-  const label = c.settlement?.mode === 'NFT' || c.reward.type === 'ERC721' ? 'Reward' : 'Reward pool'
-  if (rewardLock(c.settlement) === 'none') return { label: 'Reward', value: NO_REWARD_LOCKED }
-  const name = c.reward.name?.trim()
-  if (name) return { label, value: name }
-  if (c.settlement?.mode === 'UNSET') return { label, value: 'Not set yet' }
-  return { label, value: 'Not available' }
+  const pool = rewardHasTokens(c.settlement) && c.status !== 'Cancelled'
+  return { label: pool ? 'Reward pool' : 'Reward', value: rewardLine(c) }
 }
 
 /** "38 of 500" with a cap, otherwise the count. */

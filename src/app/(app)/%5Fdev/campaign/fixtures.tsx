@@ -8,7 +8,7 @@
  * own API calls for the example campaign (#9000) from memory.
  */
 import { useEffect, useState, type ReactNode } from 'react'
-import type { Campaign, UserTask } from '@/lib/types'
+import type { Campaign, CampaignSettlement, UserTask } from '@/lib/types'
 import { getCampaignStatus } from '@/lib/campaign-status'
 import type { SponsoredClaimState } from '@/hooks/use-sponsored-claim'
 import { ClaimActions } from '@/components/app/claim-actions'
@@ -37,6 +37,7 @@ const ME = '0x3f9c00000000000000000000000000000000a1e2'
 const ROOT = '0x' + 'ab'.repeat(32)
 const ZERO = '0x' + '00'.repeat(32)
 const WEI = '000000000000000000'
+const NFT = '0x' + '2'.repeat(40)
 const wallet = (i: number) => '0x' + (i + 10).toString(16).padStart(4, '0') + '0'.repeat(32) + 'c0de'
 
 // The hosts' invite links (example values): participants get them as "Join the server ↗" /
@@ -95,13 +96,21 @@ function campaign(over: Partial<Campaign> & { settlement?: Campaign['settlement'
     participants: 11,
     host: HOST,
     tasks: TASKS,
-    reward: { type: 'ERC20', tokenAddress: '0x' + '1'.repeat(40), name: '2,500 EXAMPLE' },
     imageUrl: '',
     ...over,
   }
 }
 
-const merkle = (extra: Partial<NonNullable<Campaign['settlement']>> = {}): Campaign['settlement'] => ({ mode: 'MERKLE_ERC20', maxParticipants: 500, erc20EscrowedNet: `2500${WEI}`, ...extra })
+/** 2,500 EXAMPLE tokens in the contract. */
+const merkle = (extra: Partial<CampaignSettlement> = {}): CampaignSettlement => ({
+  mode: 'MERKLE_ERC20',
+  maxParticipants: 500,
+  erc20Token: '0x' + '1'.repeat(40),
+  erc20EscrowedNet: `2500${WEI}`,
+  erc20Symbol: 'EXAMPLE',
+  erc20Decimals: 18,
+  ...extra,
+})
 const OPEN = { status: 'Open' as const, startDate: at(-2 * D), endDate: at(3 * D) }
 const FINALIZING = merkle({ erc20MerkleRoot: ZERO })
 const REVIEW = merkle({ erc20MerkleRoot: ROOT, erc20RootPublishedAt: at(-18 * H) })
@@ -249,9 +258,8 @@ type Fixture = {
 // Nothing locked, and what the contract still holds after a close or a cancel.
 const NO_REWARD: Campaign['settlement'] = { mode: 'UNSET', maxParticipants: 500, erc20EscrowedNet: '0' }
 const CLOSED_31 = merkle({ erc20MerkleRoot: ROOT, erc20RootPublishedAt: at(-34 * D), closedAt: at(-31 * D) })
-const NFT_REWARD: Campaign['reward'] = { type: 'ERC721', tokenAddress: '0x' + '2'.repeat(40), name: 'Example badge' }
-const NFT_LOCK: NonNullable<Campaign['settlement']> = { mode: 'NFT', erc20EscrowedNet: '0', nftModule: '0x' + '5'.repeat(40), nftMerkleRoot: null }
-const heldNFTs = (n: number): HeldNFT[] => Array.from({ length: n }, (_, i) => ({ standard: 'ERC721', token: NFT_REWARD.tokenAddress, tokenId: String(i + 12), amount: '1' }))
+const NFT_LOCK: CampaignSettlement = { mode: 'NFT', erc20EscrowedNet: '0', nftModule: '0x' + '5'.repeat(40), nftMerkleRoot: null }
+const heldNFTs = (n: number): HeldNFT[] => Array.from({ length: n }, (_, i) => ({ standard: 'ERC721', token: NFT, tokenId: String(i + 12), amount: '1' }))
 const held = (over: Partial<TakeBackFacts>): TakeBackFacts => ({ status: 'Closed', closedAt: Math.floor((now - 31 * D) / 1000), chainTime: Math.floor(now / 1000), readAt: now, tokens: null, nfts: null, ...over })
 const TOKENS_LEFT: TakeBackFacts['tokens'] = { left: BigInt(`1250${WEI}`), decimals: 18, symbol: 'EXAMPLE' }
 
@@ -398,6 +406,8 @@ const FIXTURES: Record<string, Fixture> = {
     api: { xHandle: null },
     verifyTask: 't3',
   },
+  'p-open-nfts': { label: 'Participant · open · NFTs locked', campaign: campaign({ ...OPEN, settlement: { ...NFT_LOCK, nftCount: 12, nftToken: NFT } }), connected: true },
+  'p-open-both': { label: 'Participant · open · tokens and NFTs locked', campaign: campaign({ ...OPEN, settlement: merkle({ nftModule: NFT_LOCK.nftModule, nftMerkleRoot: null, nftCount: 12, nftToken: NFT }) }), connected: true },
   'p-full': { label: 'Participant · open · campaign full', campaign: campaign({ ...OPEN, participants: 500, settlement: merkle() }), connected: true },
   'p-record-end': { label: 'Participant · end time passed, not recorded', campaign: campaign({ status: 'Open', settlement: merkle() }), connected: true, joined: true, userTasks: done(['t1', 't2', 't3']) },
   'p-record-end-visitor': { label: 'Participant · end time passed, not recorded · not connected', campaign: campaign({ status: 'Open', settlement: merkle() }) },
@@ -470,7 +480,7 @@ const FIXTURES: Record<string, Fixture> = {
   'p-claim-visitor': { label: 'Participant · claims open · not connected', campaign: campaign({ settlement: CLAIMS }), api: { list: 'published' } },
   'p-nft': {
     label: 'Participant · NFT, claimable',
-    campaign: campaign({ settlement: { mode: 'NFT', nftMerkleRoot: ROOT, nftRootPublishedAt: at(-3 * D) }, reward: { type: 'ERC721', tokenAddress: '0x' + '2'.repeat(40), name: 'Example badge' } }),
+    campaign: campaign({ settlement: { ...NFT_LOCK, nftMerkleRoot: ROOT, nftRootPublishedAt: at(-3 * D) } }),
     connected: true,
     joined: true,
     api: { nft: true },
@@ -478,14 +488,14 @@ const FIXTURES: Record<string, Fixture> = {
   },
   'p-tiered': {
     label: 'Participant · ranked, claimable',
-    campaign: campaign({ settlement: { mode: 'RANK_TIERED' } }),
+    campaign: campaign({ settlement: merkle({ mode: 'RANK_TIERED' }) }),
     connected: true,
     joined: true,
     claim: claimPanel({ kind: 'claimable', amount: { value: '100', unit: 'EXAMPLE' } }, { phase: 'idle' }, { rankLine: 'Completion rank #3' }),
   },
   'p-tiered-no-rank': {
     label: 'Participant · ranked, not eligible',
-    campaign: campaign({ settlement: { mode: 'SCORE_TIERED' } }),
+    campaign: campaign({ settlement: merkle({ mode: 'SCORE_TIERED' }) }),
     connected: true,
     joined: true,
     claim: claimPanel({ kind: 'not-eligible', message: 'Your score doesn’t reach a reward tier.' }, undefined, { rankLine: 'Score: 20 points' }),
@@ -598,19 +608,19 @@ const FIXTURES: Record<string, Fixture> = {
   'h-cancelled': { label: 'Host · cancelled · tokens refunded', campaign: campaign({ status: 'Cancelled', participants: 0, settlement: merkle({ mode: 'UNSET' }) }), connected: true, host: true },
   'h-cancelled-nft': {
     label: 'Host · cancelled · NFTs still in the contract',
-    campaign: campaign({ status: 'Cancelled', participants: 0, reward: NFT_REWARD, settlement: NFT_LOCK }),
+    campaign: campaign({ status: 'Cancelled', participants: 0, settlement: NFT_LOCK }),
     connected: true,
     host: true,
     takeBack: held({ status: 'Cancelled', closedAt: 0, nfts: { items: heldNFTs(130), complete: true } }),
   },
   'h-cancelled-nft-done': {
     label: 'Host · cancelled · NFTs taken back',
-    campaign: campaign({ status: 'Cancelled', participants: 0, reward: NFT_REWARD, settlement: NFT_LOCK }),
+    campaign: campaign({ status: 'Cancelled', participants: 0, settlement: NFT_LOCK }),
     connected: true,
     host: true,
     takeBack: held({ status: 'Cancelled', closedAt: 0, nfts: { items: [], complete: true } }),
   },
-  'p-cancelled-nft': { label: 'Participant · cancelled · NFT campaign', campaign: campaign({ status: 'Cancelled', participants: 0, reward: NFT_REWARD, settlement: NFT_LOCK }) },
+  'p-cancelled-nft': { label: 'Participant · cancelled · NFT campaign', campaign: campaign({ status: 'Cancelled', participants: 0, settlement: NFT_LOCK }) },
 }
 
 export function CampaignFixtures() {

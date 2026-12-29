@@ -4,8 +4,8 @@ import { prisma } from '@/lib/prisma'
 /**
  * GET /api/campaigns/metadata-batch?ids=1&ids=2&ids=3
  *
- * Returns off-chain metadata (imageUrl, shortDescription, longDescription,
- * rewardName) for multiple campaign IDs in a single DB query.
+ * Returns off-chain metadata (imageUrl, shortDescription, longDescription) for multiple campaign
+ * IDs in a single DB query.
  * Used by graph-service.ts to avoid N individual /api/campaigns/{id}/image
  * requests when rendering campaign lists fetched from The Graph.
  */
@@ -37,7 +37,6 @@ export async function GET(request: NextRequest) {
         imageUrl: true,
         shortDescription: true,
         longDescription: true,
-        rewardName: true,
         hiddenFromDiscovery: true,
       },
     })
@@ -48,7 +47,6 @@ export async function GET(request: NextRequest) {
         imageUrl?: string | null
         shortDescription?: string | null
         longDescription?: string | null
-        rewardName?: string | null
         hiddenFromDiscovery?: boolean
       }
     > = {}
@@ -58,7 +56,6 @@ export async function GET(request: NextRequest) {
         imageUrl: row.imageUrl,
         shortDescription: row.shortDescription,
         longDescription: row.longDescription,
-        rewardName: row.rewardName,
         hiddenFromDiscovery: row.hiddenFromDiscovery,
       }
     }

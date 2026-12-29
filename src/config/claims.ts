@@ -82,8 +82,9 @@ export const claims = {
   // App and operations (not contract fixes): plan defaults until each is shipped/confirmed.
   // ---------------------------------------------------------------------------------------
 
-  /** OUT-A03: the campaign page shows its escrowed balance with an explorer link. Not shipped. */
-  escrowBalanceOnCampaignPage: false,
+  /** OUT-A03: cards and campaign pages show the amount locked in the contract (rewardLine,
+   * src/lib/reward-lock.ts); the campaign page links to the token and to the escrow contract. */
+  escrowBalanceOnCampaignPage: true,
   /**
    * #44 (on master and in production since 2026-10-27): participants link their Discord account
    * through Discord's OAuth sign-in and their Telegram account through the Telegram Login Widget.

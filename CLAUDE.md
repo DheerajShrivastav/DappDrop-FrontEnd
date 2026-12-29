@@ -57,7 +57,7 @@ The DB is **not** a blockchain mirror — it only holds what the chain cannot:
 
 | Model | Purpose |
 |---|---|
-| `CampaignCache` | Off-chain metadata: `imageUrl`, `shortDescription`, `longDescription`, `tags`, `rewardName`. Written on campaign creation. |
+| `CampaignCache` | Off-chain metadata: `imageUrl`, `shortDescription`, `longDescription`, `tags`. Written on campaign creation. The reward shown on pages is read from the contract, never from here. |
 | `CampaignTaskMetadata` | Per-task extras: Discord server ID/invite, Telegram chat ID, Humanity preset, payment metadata. Keyed by `(campaignId, taskIndex)`. |
 | `SocialVerification` | Proof records for Discord/Telegram/Twitter verifications. |
 | `PaymentVerification` | On-chain tx hash records for `ONCHAIN_TX` tasks. |

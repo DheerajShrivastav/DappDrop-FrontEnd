@@ -309,8 +309,6 @@ interface OffChainMeta {
   imageUrl?: string
   shortDescription?: string
   longDescription?: string
-  rewardName?: string
-  rewardType?: 'ERC20' | 'ERC721' | 'None'
   hiddenFromDiscovery?: boolean
 }
 
@@ -355,17 +353,6 @@ async function fetchOffChainMetadataBatch(
 const tsToDate = (v: string | null | undefined): Date | undefined =>
   v == null ? undefined : new Date(Number(v) * 1000)
 
-// Reward type shown in discovery, derived from the committed settlement mode. Real figures
-// (token/amount) come from indexed escrow; a campaign that hasn't committed a mode yet
-// renders as "None" (graceful degradation — foundation-swap review item (a)).
-function rewardTypeFromMode(
-  mode: SettlementMode,
-): 'ERC20' | 'ERC721' | 'None' {
-  if (mode === 'NFT') return 'ERC721'
-  if (mode === 'UNSET') return 'None'
-  return 'ERC20'
-}
-
 function mapGraphCampaign(gc: GraphCampaign, meta: OffChainMeta): Campaign {
   const settlement: CampaignSettlement = {
     mode: gc.settlementMode,
@@ -389,10 +376,6 @@ function mapGraphCampaign(gc: GraphCampaign, meta: OffChainMeta): Campaign {
     fallbackClosed: gc.fallbackClosed,
   }
 
-  const rewardType = meta.rewardType ?? rewardTypeFromMode(gc.settlementMode)
-  // No invented copy: missing off-chain metadata stays empty and the UI says so.
-  const rewardName = meta.rewardName ?? ''
-
   return {
     id: gc.id,
     title: gc.name,
@@ -411,12 +394,6 @@ function mapGraphCampaign(gc: GraphCampaign, meta: OffChainMeta): Campaign {
       description: t.description,
       verificationData: '',
     })),
-    reward: {
-      type: rewardType,
-      tokenAddress: gc.erc20Token ?? '',
-      amount: gc.erc20EscrowedNet !== '0' ? gc.erc20EscrowedNet : undefined,
-      name: rewardName,
-    },
     settlement,
     imageUrl: meta.imageUrl ?? '',
   }

@@ -158,6 +158,11 @@ function AfterConnecting({ wallet, fixture }: { wallet: WizardWallet; fixture: W
 }
 
 export function CreateCampaignFixture({ state }: { state: string }) {
+  // Times are relative to now: render after mount so the server and client agree.
+  const [mounted, setMounted] = useState(false)
+  useEffect(() => setMounted(true), [])
+  if (!mounted) return null
+
   const s = STATES[state]
   if (!s) {
     return (

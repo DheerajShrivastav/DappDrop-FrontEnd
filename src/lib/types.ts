@@ -40,20 +40,6 @@ export type UserTask = {
   isCompleting?: boolean
 }
 
-// v0.6.0 NOTE: the on-chain `Campaign` struct NO LONGER carries reward data (the `reward`
-// tuple was removed when rewards moved to escrow + post-end settlement). This shape is now
-// populated from OFF-CHAIN metadata (rewardName/rewardType persisted at creation).
-// TODO(P1): source authoritative reward figures (token, escrowed/net amount, settlement
-// mode) from the settlement views — getERC20Settlement(id), NFT module escrow, or the
-// tiered module — and extend `type` to distinguish MERKLE_ERC20 / RANK_TIERED /
-// SCORE_TIERED / NFT per docs/REWARD_SYSTEM.md.
-export type Reward = {
-  type: 'ERC20' | 'ERC721' | 'None'
-  tokenAddress: string
-  amount?: string
-  name: string
-}
-
 // v0.6.0 settlement mode a campaign has committed to (from indexed events). Mirrors the
 // subgraph SettlementMode enum; UNSET until the first mode-committing action.
 export type SettlementMode =
@@ -66,6 +52,7 @@ export type SettlementMode =
 // Indexed on-chain settlement/lifecycle facts, sourced from the subgraph (or, partially,
 // from direct RPC on the fallback path). All optional so a campaign built from a thin
 // source degrades gracefully (the lifecycle helper + UI treat missing fields as "unknown").
+// The reward shown on cards and campaign pages comes from here only (rewardLine, reward-lock.ts).
 // NOTE (BR-I4): none of these are authoritative for a value-bearing action — claim/settle
 // paths re-verify against a direct RPC read at execution time (that lands in P1).
 export type CampaignSettlement = {
@@ -82,8 +69,15 @@ export type CampaignSettlement = {
   erc20RootPublishedAt?: Date // dispute-window anchor (claims open at +24h)
   erc20Swept?: boolean
   erc20SweptAt?: Date
+  // The reward token's own symbol and decimals, read from the token contract
+  erc20Symbol?: string
+  erc20Decimals?: number
   // NFT Merkle settlement (pinned module)
   nftModule?: string
+  // NFTs in the contract, each confirmed there, and their collection when it's a single one
+  // (campaign page only, until the reward list is published)
+  nftCount?: number
+  nftToken?: string
   nftMerkleRoot?: string | null
   nftRootPublishedAt?: Date
   // On-chain tiered settlement (pinned module)
@@ -106,7 +100,6 @@ export type Campaign = {
   participants: number
   host: string
   tasks: Task[]
-  reward: Reward
   // v0.6.0 indexed settlement/lifecycle facts (optional; drives the NFR-9 state ladder).
   settlement?: CampaignSettlement
   imageUrl: string

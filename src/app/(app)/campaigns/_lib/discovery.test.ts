@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { Campaign } from '@/lib/types'
+import type { Campaign, CampaignSettlement } from '@/lib/types'
 import type { CampaignDisplayState } from '@/lib/campaign-status'
 import { getCampaignStatus } from '@/lib/campaign-status'
 import { DEFAULT_FILTERS, applyDiscoveryFilters, bucketOf, filtersActive, participantsFact, rewardFact, taskCheckSummary, timeFact } from './discovery'
@@ -10,6 +10,10 @@ const D = 24 * H
 const NOW = new Date('2026-10-16T12:00:00Z')
 const at = (ms: number) => new Date(NOW.getTime() + ms)
 const ROOT = '0x' + 'ab'.repeat(32)
+
+const MODULE = '0x' + '5'.repeat(40)
+/** 1,000 EXAMPLE tokens in the contract. */
+const TOKENS: CampaignSettlement = { mode: 'MERKLE_ERC20', erc20EscrowedNet: '1000000000', erc20Decimals: 6, erc20Symbol: 'EXAMPLE' }
 
 function c(id: string, over: Partial<Campaign> = {}): Campaign {
   return {
@@ -23,7 +27,6 @@ function c(id: string, over: Partial<Campaign> = {}): Campaign {
     participants: 1,
     host: '0x7a1c000000000000000000000000000000009c03',
     tasks: [],
-    reward: { type: 'ERC20', tokenAddress: '', name: '' },
     settlement: { mode: 'MERKLE_ERC20' },
     imageUrl: '',
     ...over,
@@ -61,14 +64,18 @@ test('an Open campaign past its end time counts as Ended, not Open (APP-06)', ()
 
 test('counts follow search / reward / payout, so a count always matches what clicking shows', () => {
   const list = [
-    c('1', { title: 'Docs sprint' }),
-    c('2', { title: 'Docs week', status: 'Ended', endDate: at(-5 * D), settlement: { mode: 'RANK_TIERED' } }),
-    c('3', { title: 'Genesis badge', reward: { type: 'ERC721', tokenAddress: '', name: '' }, settlement: { mode: 'NFT' } }),
+    c('1', { title: 'Docs sprint', settlement: TOKENS }),
+    c('2', { title: 'Docs week', status: 'Ended', endDate: at(-5 * D), settlement: { ...TOKENS, mode: 'RANK_TIERED' } }),
+    c('3', { title: 'Genesis badge', settlement: { mode: 'NFT', erc20EscrowedNet: '0' } }),
+    c('4', { title: 'Badge and tokens', settlement: { ...TOKENS, nftModule: MODULE } }),
+    c('5', { title: 'Nothing locked', settlement: { mode: 'MERKLE_ERC20', erc20EscrowedNet: '0' } }),
   ]
   const docs = applyDiscoveryFilters(list, { ...DEFAULT_FILTERS, search: 'docs' }, NOW)
   assert.deepEqual(docs.counts, { all: 2, open: 1, claims: 1, ended: 0, closed: 0 })
   const nfts = applyDiscoveryFilters(list, { ...DEFAULT_FILTERS, reward: 'nfts' }, NOW)
-  assert.deepEqual(nfts.results.map((r) => r.id), ['3'])
+  assert.deepEqual(nfts.results.map((r) => r.id).sort(), ['3', '4'])
+  const tokens = applyDiscoveryFilters(list, { ...DEFAULT_FILTERS, reward: 'tokens' }, NOW)
+  assert.deepEqual(tokens.results.map((r) => r.id).sort(), ['1', '2', '4'])
   const ranked = applyDiscoveryFilters(list, { ...DEFAULT_FILTERS, payout: 'RANK_TIERED' }, NOW)
   assert.deepEqual(ranked.results.map((r) => r.id), ['2'])
   assert.equal(filtersActive(DEFAULT_FILTERS), false)
@@ -100,12 +107,12 @@ test('the time row follows the state', () => {
   assert.equal(timeFact(ended, getCampaignStatus(ended, NOW), NOW).label, 'Ended')
 })
 
-test('the reward row never invents a reward', () => {
-  assert.deepEqual(rewardFact(c('1', { reward: { type: 'ERC20', tokenAddress: '', name: '1,000 EXAMPLE' } })), { label: 'Reward pool', value: '1,000 EXAMPLE' })
-  assert.deepEqual(rewardFact(c('2')), { label: 'Reward pool', value: 'Not available' })
-  assert.deepEqual(rewardFact(c('3', { settlement: { mode: 'UNSET' } })), { label: 'Reward pool', value: 'Not set yet' })
-  assert.deepEqual(rewardFact(c('4', { reward: { type: 'ERC20', tokenAddress: '', name: '500 EXAMPLE' }, settlement: { mode: 'UNSET', erc20EscrowedNet: '0' } })), { label: 'Reward', value: 'No reward locked' })
-  assert.equal(rewardFact(c('4', { settlement: { mode: 'NFT' } })).label, 'Reward')
+test('the reward row says what’s locked, and calls it a pool only while there are tokens in it', () => {
+  assert.deepEqual(rewardFact(c('1', { settlement: TOKENS })), { label: 'Reward pool', value: '1,000 EXAMPLE' })
+  assert.deepEqual(rewardFact(c('2', { settlement: TOKENS, status: 'Cancelled' })), { label: 'Reward', value: 'Sent back to the host' })
+  assert.deepEqual(rewardFact(c('3', { settlement: { mode: 'NFT', erc20EscrowedNet: '0' } })), { label: 'Reward', value: 'NFTs' })
+  assert.deepEqual(rewardFact(c('4', { settlement: { mode: 'UNSET', erc20EscrowedNet: '0' } })), { label: 'Reward', value: 'No reward locked' })
+  assert.deepEqual(rewardFact(c('5')), { label: 'Reward', value: 'Not available' })
 })
 
 test('participants show the real cap; tasks summarise how they are checked', () => {

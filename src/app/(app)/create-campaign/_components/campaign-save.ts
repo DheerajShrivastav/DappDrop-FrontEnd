@@ -68,7 +68,7 @@ export function campaignSaves({
   })
 
   const saves: CampaignSave[] = [
-    // Image/descriptions/reward name + the allocation policy and humanity-gating flag the pipeline
+    // Image/descriptions + the allocation policy and humanity-gating flag the pipeline
     // will read at tree-build time (BR-G2).
     {
       parts: [
@@ -81,13 +81,6 @@ export function campaignSaves({
         uploadToken: cover?.token,
         shortDescription: data.shortDescription || '',
         longDescription: data.description || '',
-        rewardType: data.reward.type,
-        rewardName:
-          data.reward.type === 'ERC20'
-            ? `${data.reward.amount} token pool`
-            : data.reward.type === 'ERC721'
-              ? `${parseIdList(data.reward.tokenIds).length} ${data.reward.nftStandard} item(s)`
-              : data.reward.name,
         humanityGated: data.humanityGated,
         // Descriptive only — the chain is authoritative for which mode a campaign actually
         // committed to. Tiered campaigns never go through the Merkle allocation pipeline

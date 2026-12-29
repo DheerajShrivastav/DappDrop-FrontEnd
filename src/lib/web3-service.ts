@@ -16,7 +16,7 @@ import NFTSettlementModule from './abi/NFTSettlementModule.json'
 import { addDays, endOfDay, differenceInSeconds } from 'date-fns'
 import { contractErrorMessage, contractErrorName, describeContractError } from './contract-errors'
 import { DEPLOYMENT_CHAIN } from './deployment-chain'
-import { rewardLock, type RewardLock } from './reward-lock'
+import { rewardHasTokens, rewardLock, type RewardLock } from './reward-lock'
 import { nftKey } from './nft-key'
 import { takeBackBatches, type HeldNFT, type TakeBackFacts, type TakeBackNFTsResult } from './take-back'
 import { settlementOwedOnClose } from './close-guard'
@@ -197,7 +197,6 @@ const mapContractDataToCampaign = (
   campaignMetadata?: {
     shortDescription?: string | null
     longDescription?: string | null
-    rewardName?: string | null
   },
 ): Campaign => {
   // v0.6.0: on-chain task type is an advisory uint8; the app type is resolved through the
@@ -207,11 +206,8 @@ const mapContractDataToCampaign = (
   // TODO(P0): thread metadata.platform in here so Telegram tasks resolve to JOIN_TELEGRAM
   // at map time rather than only after the metadata enrichment pass.
 
-  // Reward data is no longer on-chain (the `reward` struct field was removed in v0.6.0).
-  // Use the stored reward name/type from off-chain metadata.
   // No invented copy: when the off-chain metadata is missing these stay empty, and the UI
-  // shows nothing (description, image) or the honest state (reward) instead.
-  const rewardName = campaignMetadata?.rewardName || ''
+  // shows nothing instead. The reward is not part of it: it comes from `settlement`.
   const shortDescription = campaignMetadata?.shortDescription || ''
   const longDescription = campaignMetadata?.longDescription || ''
 
@@ -288,16 +284,6 @@ const mapContractDataToCampaign = (
         discordInviteLink: discordInviteLink || undefined,
       }
     }),
-    // v0.6.0: reward data comes from off-chain metadata, not the on-chain struct.
-    // TODO(P1): populate type/tokenAddress/amount from the settlement views
-    // (getERC20Settlement / NFT module escrow / tiered module) per docs/REWARD_SYSTEM.md.
-    reward: {
-      type: (campaignMetadata as { rewardType?: 'ERC20' | 'ERC721' | 'None' })
-        ?.rewardType || 'None',
-      tokenAddress: '',
-      amount: undefined,
-      name: rewardName,
-    },
     imageUrl: imageUrl || '',
   }
 }
@@ -454,7 +440,7 @@ export const getAllCampaigns = async (opts: CampaignListLoadOptions = {}): Promi
   // --- Fast path: The Graph subgraph (single query, no N+1 RPC calls) ---
   const graphResult = await getGraphCampaigns()
   if (graphResult !== null) {
-    return graphResult
+    return withRewardTokens(graphResult)
   }
 
   // --- Fallback: direct RPC (original behaviour when Graph is not configured) ---
@@ -496,7 +482,6 @@ export const getAllCampaigns = async (opts: CampaignListLoadOptions = {}): Promi
             | {
                 shortDescription?: string
                 longDescription?: string
-                rewardName?: string
               }
             | undefined
           let hiddenFromDiscovery = false
@@ -509,13 +494,11 @@ export const getAllCampaigns = async (opts: CampaignListLoadOptions = {}): Promi
                 hiddenFromDiscovery = Boolean(imageData.hiddenFromDiscovery)
                 if (
                   imageData.shortDescription ||
-                  imageData.longDescription ||
-                  imageData.rewardName
+                  imageData.longDescription
                 ) {
                   campaignMeta = {
                     shortDescription: imageData.shortDescription,
                     longDescription: imageData.longDescription,
-                    rewardName: imageData.rewardName,
                   }
                 }
               }
@@ -591,7 +574,7 @@ export const getCampaignsByHostAddress = async (
   // --- Fast path: The Graph subgraph ---
   const graphResult = await getGraphCampaignsByHost(hostAddress)
   if (graphResult !== null) {
-    return graphResult
+    return withRewardTokens(graphResult)
   }
 
   // --- Fallback: direct RPC ---
@@ -618,7 +601,6 @@ export const getCampaignsByHostAddress = async (
           | {
               shortDescription?: string
               longDescription?: string
-              rewardName?: string
             }
           | undefined
         if (typeof window !== 'undefined') {
@@ -629,13 +611,11 @@ export const getCampaignsByHostAddress = async (
               imageUrl = imageData.imageUrl
               if (
                 imageData.shortDescription ||
-                imageData.longDescription ||
-                imageData.rewardName
+                imageData.longDescription
               ) {
                 campaignMeta = {
                   shortDescription: imageData.shortDescription,
                   longDescription: imageData.longDescription,
-                  rewardName: imageData.rewardName,
                 }
               }
             }
@@ -723,7 +703,6 @@ export const getCampaignById = async (id: string): Promise<Campaign | null> => {
       | {
           shortDescription?: string
           longDescription?: string
-          rewardName?: string
         }
       | undefined
     if (typeof window !== 'undefined') {
@@ -735,13 +714,11 @@ export const getCampaignById = async (id: string): Promise<Campaign | null> => {
           imageUrl = imageData.imageUrl
           if (
             imageData.shortDescription ||
-            imageData.longDescription ||
-            imageData.rewardName
+            imageData.longDescription
           ) {
             campaignMeta = {
               shortDescription: imageData.shortDescription,
               longDescription: imageData.longDescription,
-              rewardName: imageData.rewardName,
             }
           }
         } else {
@@ -1579,6 +1556,8 @@ export const getCampaignSettlement = async (
     const merkleRoot: string = erc20.merkleRoot ?? erc20[3]
     const closedAtRaw = Number(erc20.closedAt ?? erc20[4])
     const swept: boolean = erc20.swept ?? erc20[5]
+    // Started here so it runs alongside the reads below; withRewardToken picks up the answer.
+    if (escrowed !== '0') void getRewardTokenInfo(token)
 
     const hasErc20Root = Boolean(merkleRoot && merkleRoot !== ZERO_ROOT)
     let erc20RootPublishedAt: Date | undefined
@@ -1640,7 +1619,7 @@ export const getCampaignSettlement = async (
       }
     }
 
-    return {
+    return withRewardToken({
       mode,
       maxParticipants: Number(maxP),
       closedAt: closedAtRaw > 0 ? new Date(closedAtRaw * 1000) : undefined,
@@ -1654,7 +1633,7 @@ export const getCampaignSettlement = async (
       nftRootPublishedAt,
       rewardModule: rewardPinned ? rewardModule : undefined,
       tierCount,
-    }
+    })
   } catch (e) {
     console.warn(`getCampaignSettlement failed for ${id}:`, e)
     return undefined
@@ -1676,6 +1655,15 @@ export const getCampaignByIdWithMetadata = async (
 
   // Attach on-chain settlement/lifecycle facts for the NFR-9 state ladder (best-effort).
   campaign.settlement = await getCampaignSettlement(id)
+
+  // NFTs only leave the contract once a reward list is out, so until then the count is the whole
+  // reward. Client only: the records come from our own API.
+  const { nftModule, nftMerkleRoot } = campaign.settlement ?? {}
+  const running = campaign.status !== 'Closed' && campaign.status !== 'Cancelled'
+  const nftRead =
+    typeof window !== 'undefined' && nftModule && nftMerkleRoot === null && running
+      ? withTimeout(countLockedNFTs(id, nftModule), REWARD_READ_MS).catch(() => null)
+      : null
 
   console.log(`Base campaign data fetched for ${id}:`, {
     status: campaign.status,
@@ -1744,6 +1732,8 @@ export const getCampaignByIdWithMetadata = async (
       console.warn('Failed to enhance campaign with task metadata:', e)
     }
   }
+
+  if (nftRead) campaign.settlement = { ...campaign.settlement!, ...(await nftRead) }
 
   // Note: imageUrl is already fetched in getCampaignById, no need to fetch again
 
@@ -2152,13 +2142,17 @@ export const getLatestBlockTimestamp = async (): Promise<number> => {
   return block.timestamp
 }
 
+type TokenInfo = { decimals: number; symbol: string }
+
 /** Read a reward token's decimals/symbol so funding amounts are converted correctly. */
-export const getERC20TokenInfo = async (
+export const getERC20TokenInfo = (tokenAddress: string): Promise<TokenInfo | null> =>
+  readTokenInfo(tokenAddress, provider ?? getReadOnlyContract()?.runner ?? null)
+
+const readTokenInfo = async (
   tokenAddress: string,
-): Promise<{ decimals: number; symbol: string } | null> => {
+  runner: ethers.ContractRunner | null,
+): Promise<TokenInfo | null> => {
   try {
-    const runner: ethers.ContractRunner | null =
-      provider ?? getReadOnlyContract()?.runner ?? null
     if (!runner) return null
     const token = new ethers.Contract(tokenAddress, ERC20_MIN_ABI, runner)
     const [decimals, symbol] = await Promise.all([token.decimals(), token.symbol()])
@@ -2166,6 +2160,70 @@ export const getERC20TokenInfo = async (
   } catch (e) {
     console.warn('getERC20TokenInfo failed:', e)
     return null
+  }
+}
+
+/** How long a page waits for a reward's token or NFTs before it shows the rest without them. */
+const REWARD_READ_MS = 4_000
+
+/**
+ * A reward token's symbol and decimals, for display. Through the app's own RPC: the wallet's can be
+ * on another network. Remembered per token, except when the read fails, so the next one tries again.
+ */
+const rewardTokens = new Map<string, Promise<TokenInfo | null>>()
+const getRewardTokenInfo = (token: string): Promise<TokenInfo | null> => {
+  const key = token.toLowerCase()
+  const known = rewardTokens.get(key)
+  if (known) return known
+  const read = withTimeout(readTokenInfo(token, getReadOnlyContract()?.runner ?? null), REWARD_READ_MS)
+    .catch(() => null)
+    .then((info) => {
+      if (!info) rewardTokens.delete(key)
+      return info
+    })
+  rewardTokens.set(key, read)
+  return read
+}
+
+/** Adds the reward token's symbol and decimals, so the reward line can say how much is locked. */
+const withRewardToken = async (s: CampaignSettlement): Promise<CampaignSettlement> => {
+  if (!s.erc20Token || !rewardHasTokens(s)) return s
+  const info = await getRewardTokenInfo(s.erc20Token)
+  return info ? { ...s, erc20Symbol: info.symbol, erc20Decimals: info.decimals } : s
+}
+
+/** The same for a list from the indexer, which has the amounts but not the token's own facts. */
+const withRewardTokens = (campaigns: Campaign[]): Promise<Campaign[]> =>
+  Promise.all(
+    campaigns.map(async (c) => (c.settlement ? { ...c, settlement: await withRewardToken(c.settlement) } : c)),
+  )
+
+/** More recorded NFTs than this and the page says "NFTs" without counting them. */
+const NFT_COUNT_MAX = 2_000
+
+/**
+ * How many NFTs the contract holds for a campaign, and their collection when it's a single one. Our
+ * records only say which IDs to ask about; the contract answers for each. Null when there are none
+ * on record, or too many.
+ */
+const countLockedNFTs = async (
+  campaignId: string,
+  moduleAddress: string,
+): Promise<Pick<CampaignSettlement, 'nftCount' | 'nftToken'> | null> => {
+  const recorded = await fetchRecordedNFTDeposits(campaignId)
+  if (!recorded?.length || recorded.length > NFT_COUNT_MAX) return null
+  const nftModule = getNFTSettlementModuleContract(moduleAddress, getEntrypointReadContract().runner!)
+  const read = async (standard: HeldNFT['standard'], view: string) => {
+    const items = recorded.filter((d) => d.standard === standard)
+    const held = await readMany<bigint | boolean>(nftModule, view, items.map((d) => [campaignId, d.token, d.tokenId]))
+    return items.map((d, i) => ({ token: d.token, copies: Number(held[i]) })).filter((d) => d.copies > 0)
+  }
+  const locked = (await Promise.all([read('ERC721', 'isERC721Escrowed'), read('ERC1155', 'getERC1155Escrowed')])).flat()
+  if (!locked.length) return null
+  const collections = new Set(locked.map((d) => d.token.toLowerCase()))
+  return {
+    nftCount: locked.reduce((sum, d) => sum + d.copies, 0),
+    nftToken: collections.size === 1 ? locked[0].token : undefined,
   }
 }
 
