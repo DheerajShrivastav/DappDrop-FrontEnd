@@ -63,6 +63,8 @@ const nextConfig: NextConfig = {
   // instead of pulling in their entire module trees
   experimental: {
     agentUpgrade: false,
+    // Unknown URLs: src/app/global-not-found.tsx, kept out of every other page's HTML.
+    globalNotFound: true,
     optimizePackageImports: [
       'lucide-react',
       '@radix-ui/react-accordion',

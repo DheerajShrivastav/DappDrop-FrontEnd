@@ -40,7 +40,7 @@ else console.log('✔ / is static (prerendered)')
 
 // 2. Chunks / loads: every <script src> in the prerendered HTML, plus every chunk named by a
 //    client reference in the inline flight data (those load at hydration). Reading the real
-//    HTML, not the build manifests, catches chunks pulled in through shared boundaries (the
+//    HTML, not the build manifests, catches chunks pulled in through shared boundaries (a
 //    root not-found once dragged the (app) layout's wallet chunks onto /).
 const html = readFileSync(path.join(NEXT, 'server/app/index.html'), 'utf8')
 const files = new Set()

@@ -7,11 +7,11 @@ import { analyticsDomain, copyrightHolder, explorerCodeUrl, network, networkLabe
  * statement footer's content in a tighter layout. The serif line and the status line on the left;
  * Product · Trust · Developers · Company and the seed-phrase card on the right; the bottom bar.
  *
- * Server component with no client JS of its own and NO next/link import, so the root not-found
- * page can use it (Next renders that page into every route's payload: a client import here would
- * land on /). App-route links render through `AppLink`: the app shell passes next/link
- * (src/components/app/app-footer.tsx); the 404 keeps the default plain <a>. No audit wording
- * (founder decision 2026-10-15: the audit status lives on /security only).
+ * Server component with no client JS of its own and NO next/link import, so the root 404
+ * (src/app/global-not-found.tsx) can use it without loading any. App-route links render through
+ * `AppLink`: the app shell passes next/link (src/components/app/app-footer.tsx); the 404 keeps the
+ * default plain <a>. No audit wording (founder decision 2026-10-15: the audit status lives on
+ * /security only).
  *
  * Link micro-interactions are the marketing footer's CSS (.ft-link / .ft-u / .ft-arrow, globals.css).
  */

@@ -25,9 +25,9 @@ export const metadata: Metadata = {
     // the Newsreader wordmark.
 };
 
-// The fallback for routes outside both route groups (the root not-found, which is Monolith-themed
-// too). The same values as src/app/(landing)/layout.tsx and src/app/(app)/layout.tsx: Obsidian
-// is the default; the CSS color-scheme follows a remembered Porcelain (globals.css).
+// For routes outside both route groups (the root 404, which is Monolith-themed too). The same
+// values as src/app/(landing)/layout.tsx and src/app/(app)/layout.tsx: Obsidian is the default;
+// the CSS color-scheme follows a remembered Porcelain (globals.css).
 export const viewport: Viewport = {
     colorScheme: 'dark',
     themeColor: THEME_COLOR.obsidian,
