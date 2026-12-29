@@ -26,6 +26,19 @@ const humanSdk = claims.humanityNaming ? 'Humanity Protocol’s v2 OAuth SDK' : 
 
 export const RELEASES: Release[] = [
   {
+    date: '2026-12-29',
+    changes: [
+      {
+        area: 'Rewards',
+        title: 'Campaign pages show the locked amount',
+        items: [
+          'Cards and campaign pages show how many tokens the host locked in the contract, and the campaign page links to the token.',
+          'For NFTs, the campaign page shows how many are locked until the reward list is out.',
+        ],
+      },
+    ],
+  },
+  {
     date: '2026-12-27',
     changes: [
       {

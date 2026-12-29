@@ -8,7 +8,7 @@ import {
   CheckCircle2,
   Ban,
 } from 'lucide-react'
-import type { LifecycleState } from './campaign-lifecycle'
+import type { CampaignDisplayState } from './campaign-status'
 
 /**
  * Single source of truth mapping every campaign lifecycle state to ONE of five muted,
@@ -18,7 +18,7 @@ import type { LifecycleState } from './campaign-lifecycle'
  */
 export type StatusBucket = 'open' | 'claimable' | 'pending' | 'closed' | 'cancelled'
 
-export const STATUS_BUCKET_BY_LIFECYCLE: Record<LifecycleState, StatusBucket> = {
+export const STATUS_BUCKET_BY_LIFECYCLE: Record<CampaignDisplayState, StatusBucket> = {
   draft: 'closed',
   upcoming: 'pending',
   open: 'open',
@@ -82,13 +82,13 @@ const STATUS_STYLES: Record<StatusBucket, StatusStyle> = {
 
 // A couple of states read better with a more specific icon than their bucket's default
 // (e.g. "finalizing" vs "overdue" are both `pending` but shouldn't share an icon).
-const ICON_OVERRIDES: Partial<Record<LifecycleState, LucideIcon>> = {
+const ICON_OVERRIDES: Partial<Record<CampaignDisplayState, LucideIcon>> = {
   allocations_published: Gavel,
   overdue_fallback: AlertTriangle,
   cancelled: Ban,
 }
 
-export function getStatusStyle(state: LifecycleState): StatusStyle {
+export function getStatusStyle(state: CampaignDisplayState): StatusStyle {
   const bucket = STATUS_BUCKET_BY_LIFECYCLE[state]
   const base = STATUS_STYLES[bucket]
   const Icon = ICON_OVERRIDES[state] ?? base.Icon

@@ -434,7 +434,8 @@ test.describe('subpage behaviours (moved from the old homepage)', () => {
     for (const viewport of [PHONE, { width: 1440, height: 900 }]) {
       await page.setViewportSize(viewport)
       await open(page, '/changelog')
-      const day = page.locator('.cl-release').first()
+      // A day with several changes: a short one is gone before its date has to stay.
+      const day = page.locator('.cl-release', { has: page.locator('.cl-change:nth-child(4)') }).first()
       await day.locator('.cl-change').last().evaluate((el) => scrollTo({ top: scrollY + el.getBoundingClientRect().top - 200, behavior: 'instant' }))
       await expect.poll(async () => Math.round((await day.locator('h2').boundingBox())!.y)).toBe(64)
     }

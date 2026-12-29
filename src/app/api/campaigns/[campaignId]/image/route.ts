@@ -72,8 +72,6 @@ export async function POST(
       uploadToken,
       shortDescription,
       longDescription,
-      rewardType,
-      rewardName,
       humanityGated,
       allocationPolicy,
     } = await request.json()
@@ -88,12 +86,10 @@ export async function POST(
     const metadataFields: Partial<CampaignCache> = {}
     if (shortDescription && typeof shortDescription === 'string') metadataFields.shortDescription = shortDescription
     if (longDescription && typeof longDescription === 'string') metadataFields.longDescription = longDescription
-    if (rewardType && typeof rewardType === 'string') metadataFields.rewardType = rewardType
     // v0.6.0 allocation policy metadata (BR-G2) — set once at creation, consumed by the
     // allocation pipeline (src/lib/allocation.ts) at tree-build time.
     if (typeof humanityGated === 'boolean') metadataFields.humanityGated = humanityGated
     if (allocationPolicy && typeof allocationPolicy === 'string') metadataFields.allocationPolicy = allocationPolicy
-    if (rewardName && typeof rewardName === 'string') metadataFields.rewardName = rewardName
 
     const row = await prisma.campaignCache.findFirst({ where: { campaignId } })
     const saved = row && isCurrentDeployment(row) ? row : null
@@ -201,8 +197,6 @@ export async function GET(
         imageUrl: true,
         shortDescription: true,
         longDescription: true,
-        rewardType: true,
-        rewardName: true,
         hiddenFromDiscovery: true,
       },
     })
@@ -216,8 +210,6 @@ export async function GET(
       imageUrl: campaign.imageUrl,
       shortDescription: campaign.shortDescription,
       longDescription: campaign.longDescription,
-      rewardType: campaign.rewardType,
-      rewardName: campaign.rewardName,
       hiddenFromDiscovery: campaign.hiddenFromDiscovery,
     })
   } catch (error) {

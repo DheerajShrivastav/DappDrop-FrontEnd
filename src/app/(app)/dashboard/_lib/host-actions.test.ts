@@ -14,7 +14,7 @@ function c(id: string, over: Partial<Campaign> = {}): Campaign {
     id, title: `Example ${id}`, description: '', longDescription: '',
     startDate: at(-3 * D), endDate: at(3 * D), status: 'Open', participants: 4,
     host: '0x7a1c000000000000000000000000000000009c03', tasks: [],
-    reward: { type: 'ERC20', tokenAddress: '', name: '' }, settlement: { mode: 'MERKLE_ERC20' }, imageUrl: '',
+    settlement: { mode: 'MERKLE_ERC20' }, imageUrl: '',
     ...over,
   }
 }

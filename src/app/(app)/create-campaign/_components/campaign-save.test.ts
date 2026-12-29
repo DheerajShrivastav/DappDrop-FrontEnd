@@ -33,8 +33,6 @@ test('the details go out in one request, with the upload token only for an uploa
     uploadToken: undefined,
     shortDescription: 'Try the Example protocol.',
     longDescription: 'Example is a lending protocol on Sepolia. Take a test loan and join our Discord.',
-    rewardType: 'ERC20',
-    rewardName: '2500 token pool',
     humanityGated: false,
     allocationPolicy: 'EQUAL_SPLIT',
   })

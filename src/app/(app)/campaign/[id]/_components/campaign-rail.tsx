@@ -4,13 +4,13 @@ import { useEffect, useState } from 'react'
 import type { Campaign } from '@/lib/types'
 import type { CampaignStatusInfo } from '@/lib/campaign-status'
 import { shortDate, shortDateTime } from '@/lib/campaign-status'
-import { rewardLock } from '@/lib/reward-lock'
-import { rewardDisplayLabel } from '@/lib/campaign-lifecycle'
+import { rewardHasTokens, rewardLine, rewardLock } from '@/lib/reward-lock'
 import { network, networkLabel } from '@/config/landing'
 import { Button } from '@/components/app/button'
 import { KeyValueList, type KeyValueItem } from '@/components/app/kv-list'
 import { Panel } from '@/components/app/panel'
 import { payoutShortLabel } from '@/components/app/chip-map'
+import { shortAddress } from '@/components/app/format'
 import { dateRange, isTieredMode, listDueBy } from './campaign-model'
 
 function participantsValue(campaign: Campaign): string {
@@ -23,6 +23,20 @@ function ranLabel(status: CampaignStatusInfo): string {
   if (status.state === 'draft' || status.state === 'upcoming') return 'Runs'
   if (status.state === 'open') return 'Runs'
   return 'Ran'
+}
+
+/** The token or collection behind the reward line. Names can be copied; the address can't. */
+function tokenRow(label: string, address: string | undefined): KeyValueItem[] {
+  if (!address) return []
+  const short = shortAddress(address)
+  const value = network.explorer ? (
+    <a className="dd-link" href={`${network.explorer}/token/${address}`} target="_blank" rel="noopener noreferrer">
+      {short} ↗<span className="sr-only"> on {network.explorerName} (opens in a new tab)</span>
+    </a>
+  ) : (
+    short
+  )
+  return [{ label, value, title: address }]
 }
 
 /**
@@ -44,8 +58,11 @@ export function CampaignFacts({
   isRefreshing: boolean
 }) {
   const payout = payoutShortLabel(campaign.settlement?.mode)
+  const s = campaign.settlement
   const items: KeyValueItem[] = [
-    { label: 'Reward', value: rewardDisplayLabel(campaign) },
+    { label: 'Reward', value: rewardLine(campaign) },
+    ...tokenRow('Token', rewardHasTokens(s) ? s?.erc20Token : undefined),
+    ...tokenRow('Collection', s?.nftToken),
     ...(payout ? [{ label: 'Payout', value: payout }] : []),
     { label: 'Participants', value: participantsValue(campaign) },
     { label: ranLabel(status), value: dateRange(new Date(campaign.startDate), new Date(campaign.endDate)), title: `${shortDateTime(new Date(campaign.startDate))} – ${shortDateTime(new Date(campaign.endDate))}` },
@@ -113,7 +130,7 @@ export function HostRail({ campaign, status }: { campaign: Campaign; status: Cam
   const listMode = !isTieredMode(campaign.settlement?.mode)
   const owesList = listMode && rewardLock(campaign.settlement) !== 'none' && (status.state === 'ended_finalizing' || status.state === 'overdue_fallback')
   const kv: KeyValueItem[] = [
-    { label: 'Reward', value: rewardDisplayLabel(campaign) },
+    { label: 'Reward', value: rewardLine(campaign) },
     { label: ranLabel(status), value: dateRange(new Date(campaign.startDate), new Date(campaign.endDate)) },
     ...(owesList ? [{ label: 'List due by', value: shortDate(listDueBy(campaign)) }] : []),
     ...(status.sweepEligibleAt ? [{ label: 'Take back from', value: shortDate(status.sweepEligibleAt) }] : []),

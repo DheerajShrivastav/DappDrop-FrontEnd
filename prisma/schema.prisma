@@ -132,9 +132,10 @@ model CampaignCache {
   tags             String[]
   featuredUntil    DateTime?
 
-  // Reward metadata (off-chain, since blockchain stores only type/address/amount)
-  rewardType String? // "ERC20", "ERC721", "None"
-  rewardName String? // User-provided name/description for the reward
+  // No longer read or written: the reward shown is what the contract holds (src/lib/reward-lock.ts).
+  // Kept so the columns don't have to be dropped.
+  rewardType String?
+  rewardName String?
 
   // v0.6.0 allocation policy (PRD BR-G2). No contract field for either — off-chain policy
   // consumed by the allocation pipeline (src/lib/allocation.ts) at tree-build time.

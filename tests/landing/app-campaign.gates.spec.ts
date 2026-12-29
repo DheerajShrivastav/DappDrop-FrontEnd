@@ -90,6 +90,8 @@ const STATES = [
   'p-post',
   'p-post-no-handle',
   'p-follow',
+  'p-open-nfts',
+  'p-open-both',
   'p-full',
   'p-record-end',
   'p-record-end-visitor',
@@ -188,6 +190,22 @@ test.describe('campaign page fixtures (dev server)', () => {
     await expect(close).toBeDisabled()
     await expect(close).toHaveAccessibleDescription(/Publish the reward list first/)
     await expect(page.getByRole('button', { name: 'Publish the list' })).toBeEnabled()
+  })
+
+  const railRow = (page: Page, label: string) =>
+    page.getByRole('complementary', { name: 'Campaign facts' }).locator('dl > div').filter({ has: page.locator('dt', { hasText: new RegExp(`^${label}$`) }) }).locator('dd')
+
+  test('the rail shows the reward locked in the contract, and links its token and collection', async ({ page }) => {
+    await openCampaign(page, `${DEV}/_dev/campaign?state=p-open-both`)
+    await expect(railRow(page, 'Reward')).toHaveText('2,500 EXAMPLE + 12 NFTs')
+    await expect(railRow(page, 'Token').getByRole('link')).toHaveAttribute('href', /\/token\/0x1{40}$/)
+    await expect(railRow(page, 'Collection').getByRole('link')).toHaveAttribute('href', /\/token\/0x2{40}$/)
+  })
+
+  test('with nothing locked the rail says so, and names no token', async ({ page }) => {
+    await openCampaign(page, `${DEV}/_dev/campaign?state=p-no-reward`)
+    await expect(railRow(page, 'Reward')).toHaveText('No reward locked')
+    await expect(railRow(page, 'Token')).toHaveCount(0)
   })
 
   // Moved from the v0.6.0 deployment's /campaign/4 (claims stage, not connected).

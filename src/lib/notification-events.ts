@@ -3,7 +3,7 @@
  * so the app, the dispatcher worker, and tests share ONE definition of every event key and its
  * stable id. Emission itself lives in src/lib/notifications.ts.
  *
- * Each event is sourced from a REAL lifecycle/indexed trigger (campaign-lifecycle.ts state
+ * Each event is sourced from a REAL lifecycle/indexed trigger (campaign-status.ts state
  * transitions, the keeper's endCampaign, the allocation publish, the relayer's confirmed claim,
  * …), never re-derived ad hoc. Events wired to a live trigger in this phase are marked ✅; the
  * rest are defined here (so the catalog is complete and the dispatch path is ready) with their
