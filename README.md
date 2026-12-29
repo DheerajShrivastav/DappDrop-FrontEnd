@@ -93,27 +93,23 @@ Open [http://localhost:3000](http://localhost:3000). The app uses the contracts 
 
 ## Settings
 
-[`.env.example`](./.env.example) explains every setting. These are the ones the app needs:
+[`.env.example`](./.env.example) explains every setting. The app needs these four:
 
-| Setting | What it is |
-| --- | --- |
-| `DATABASE_URL` | PostgreSQL connection string |
-| `NEXTAUTH_URL` | The site's address, `http://localhost:3000` on your machine |
-| `NEXTAUTH_SECRET` | A long random text that signs wallet sessions |
-| `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` | A WalletConnect project ID, from [Reown](https://dashboard.reown.com) |
+- `DATABASE_URL`: the PostgreSQL connection string.
+- `NEXTAUTH_URL`: the site's address, `http://localhost:3000` on your machine.
+- `NEXTAUTH_SECRET`: a long random text that signs wallet sessions.
+- `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID`: a WalletConnect project ID, from [Reown](https://dashboard.reown.com).
 
-The rest are optional. Without one, its feature doesn't work, or the app uses the default named here:
+The rest are optional:
 
-| Setting | What it's for |
-| --- | --- |
-| `SIGNER_PRIVATE_KEY`, `SUBMITTER_PRIVATE_KEY` | Recording checked tasks on-chain. The contract must have given the signer's address its signer role |
-| `NEXT_PUBLIC_RPC_URL` | Your own Sepolia RPC address. The default is a public one, which may be slow or limited |
-| `NEXT_PUBLIC_GRAPH_API_URL` | Reading campaign lists from the subgraph. Without it, the app reads the chain |
-| `GEMINI_API_KEY` | AI drafts, with a key from [Google AI Studio](https://aistudio.google.com/app/apikey) |
-| `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN`, `NEXT_PUBLIC_DISCORD_BOT_INVITE_URL` | Discord tasks |
-| `TELEGRAM_BOT_TOKEN`, `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` | Telegram tasks, with a bot from [@BotFather](https://t.me/BotFather) |
-| `NEXT_PUBLIC_HUMANITY_CLIENT_ID`, `NEXT_PUBLIC_HUMANITY_REDIRECT_URI`, `NEXT_PUBLIC_HUMANITY_ENVIRONMENT` | The verified-human check ([setup](./docs/integrations/HUMANITY_PROTOCOL.md)) |
-| `UPLOADTHING_TOKEN` | Cover image uploads |
+- **Recording checked tasks on-chain:** `SIGNER_PRIVATE_KEY` and `SUBMITTER_PRIVATE_KEY`. The contract must have given the signer's address its signer role.
+- **Your own Sepolia RPC address:** `NEXT_PUBLIC_RPC_URL`. The default is a public one, which may be slow or limited.
+- **Campaign lists from the subgraph:** `NEXT_PUBLIC_GRAPH_API_URL`. Without it, the app reads the chain.
+- **AI drafts:** `GEMINI_API_KEY`, a key from [Google AI Studio](https://aistudio.google.com/app/apikey).
+- **Discord tasks:** `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN` and `NEXT_PUBLIC_DISCORD_BOT_INVITE_URL`.
+- **Telegram tasks:** `TELEGRAM_BOT_TOKEN` and `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME`, with a bot from [@BotFather](https://t.me/BotFather).
+- **The verified-human check:** `NEXT_PUBLIC_HUMANITY_CLIENT_ID`, `NEXT_PUBLIC_HUMANITY_REDIRECT_URI` and `NEXT_PUBLIC_HUMANITY_ENVIRONMENT` ([setup](./docs/integrations/HUMANITY_PROTOCOL.md)).
+- **Cover image uploads:** `UPLOADTHING_TOKEN`.
 
 Keep private keys out of anything that starts with `NEXT_PUBLIC_`: those values are sent to every visitor's browser.
 
