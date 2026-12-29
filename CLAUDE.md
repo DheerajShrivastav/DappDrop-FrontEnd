@@ -129,3 +129,12 @@ All config is centralized in `src/app/config.ts`.
 - Animations use **Framer Motion** `motion.*` wrappers. The standard pattern is `initial={{ y: 20, opacity: 0 }} animate={{ y: 0, opacity: 1 }}`.
 - Heavy dialogs/modals are **lazy-loaded** with `next/dynamic` + `{ ssr: false }` in page files to keep initial bundle small.
 - Toast notifications use `useToast` from `src/hooks/use-toast.ts` — always pass `variant: 'destructive'` for errors.
+
+### Running the checks
+
+`scripts/checks.sh [port]` runs every CI check except Lighthouse, plus the wallet-only pages that CI doesn't run. It waits its turn, builds once and keeps that build while nothing it is made from has changed. Use it instead of starting builds, dev servers and browser tests by hand.
+
+- **One heavy command at a time on a 16 GB computer**, over all worktrees and agents: `scripts/queue.sh <command>` waits for a free place. Two browser runs at once fill the memory, and each takes about twice as long.
+- **No dev server for the `/_dev` pages.** On a finished build: `GATES_FIXTURES=1 GATES_PORT=3150 GATES_DEV_URL=http://localhost:3150 scripts/queue.sh npx playwright test app-campaign -g "dev server"`. Set `CHROME_PATH` first if Playwright has no browser of its own. The flag does nothing on Vercel.
+- **Don't delete `.next` before a build.** Its cache makes the next build much shorter. Never run a dev server and a build in the same folder at the same time.
+- Didn't change any code since the last run? Read the logs in `node_modules/.cache/checks/` instead of running it again.

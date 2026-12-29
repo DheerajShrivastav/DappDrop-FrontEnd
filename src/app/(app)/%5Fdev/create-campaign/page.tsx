@@ -1,5 +1,5 @@
 import type { Metadata } from 'next'
-import { notFound } from 'next/navigation'
+import { onlyForFixtures } from '@/lib/fixtures-allowed'
 import { CreateCampaignFixture } from './fixture'
 
 /**
@@ -12,8 +12,11 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 }
 
+// Asked for each request, so one build can serve both the 404 and the fixtures.
+export const dynamic = 'force-dynamic'
+
 export default async function CreateCampaignFixturePage({ searchParams }: { searchParams: Promise<{ state?: string }> }) {
-  if (process.env.NODE_ENV === 'production') notFound()
+  onlyForFixtures()
   const { state } = await searchParams
   return <CreateCampaignFixture state={state ?? 'index'} />
 }
