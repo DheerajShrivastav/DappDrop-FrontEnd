@@ -18,6 +18,12 @@ on:
   push:
     branches: [master]
 
+# A newer push to a pull request stops the run it replaces. On master a run that has started always
+# finishes; when several merges come at once, the ones waiting are replaced by the newest.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
